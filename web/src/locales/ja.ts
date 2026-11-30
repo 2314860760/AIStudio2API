@@ -2079,6 +2079,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': '思考ブロック対策',
   'settings.thinkingGuardHelp':
     'ロールプレイ向け：内部思考を簡潔かつ抽象的に保ち敏感語句の反復を避け、思考強度の上限を低に抑えることで、思考段階での上流フィルタ遮断を軽減します。メッセージ変換や返信ツールと併用できます',
+  'settings.thinkingDefaultLevel': 'デフォルトの思考レベル',
+  'settings.thinkingDefaultLevelHelp':
+    'リクエストで有効な思考設定が指定されていない場合、レベル指定モデルはこのレベルで補い、予算指定モデルはモデルカタログの最大予算を使用します。明示的な none はオフのまま、-1・auto・範囲外の値はこの設定に従います',
+  'settings.modelThinkingLevels': 'モデル別の思考レベル',
+  'settings.modelThinkingLevelsHelp':
+    '特定のモデルで上のデフォルトレベルを上書きします。一覧にないモデルはグローバル設定を使用します',
+  'settings.thinkingLevelOff': '上流に従う',
+  'settings.selectThinkingLevel': 'レベルを選択',
+  'settings.addModelThinkingLevel': 'モデル別レベルを追加',
   'settings.userMessageRewrite': 'ユーザーメッセージ変換',
   'settings.userMessageRewriteHelp':
     '送信前にユーザーメッセージ内の中国語を繁体字または火星文へ変換し（モデルの履歴回答は変更しません）、システム指示で既定の返信言語を簡体字中国語に指定します',

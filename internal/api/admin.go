@@ -372,6 +372,8 @@ type RuntimeConfig struct {
 	ReplyTool                 bool                 `json:"reply_tool"`
 	UserMessageRewrite        string               `json:"user_message_rewrite"`
 	ThinkingGuard             bool                 `json:"thinking_guard"`
+	ThinkingDefaultLevel      string               `json:"thinking_default_level"`
+	ModelThinkingLevels       string               `json:"model_thinking_levels"`
 	LogFile                   bool                 `json:"log_file"`
 	LogMaxTotalMB             int                  `json:"log_max_total_mb"`
 	AuthStates                string               `json:"auth_states"`

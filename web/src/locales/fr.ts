@@ -2126,6 +2126,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': 'Protection de la réflexion',
   'settings.thinkingGuardHelp':
     'Pour le jeu de rôle : invite la réflexion interne à rester brève et abstraite sans répéter de termes sensibles et plafonne l’effort de réflexion au niveau faible afin de réduire les coupures du filtre amont pendant le raisonnement ; combinable avec la réécriture et l’outil de réponse',
+  'settings.thinkingDefaultLevel': 'Niveau de réflexion par défaut',
+  'settings.thinkingDefaultLevelHelp':
+    "Lorsqu'une requête ne fournit aucun réglage de réflexion valide, les modèles à niveaux utilisent ce niveau et les modèles à budget le budget maximal du catalogue ; un none explicite laisse la réflexion désactivée, tandis que -1, auto et les valeurs hors limites suivent ce réglage",
+  'settings.modelThinkingLevels': 'Niveau de réflexion par modèle',
+  'settings.modelThinkingLevelsHelp':
+    "Remplace le niveau par défaut ci-dessus pour certains modèles ; les modèles non listés utilisent le niveau global",
+  'settings.thinkingLevelOff': "Suivre l'amont",
+  'settings.selectThinkingLevel': 'Choisir un niveau',
+  'settings.addModelThinkingLevel': 'Ajouter un niveau par modèle',
   'settings.userMessageRewrite': 'Réécriture des messages utilisateur',
   'settings.userMessageRewriteHelp':
     'Convertit le chinois des messages utilisateur en chinois traditionnel ou en écriture martienne avant l’envoi (sans modifier l’historique du modèle) et demande au modèle de répondre par défaut en chinois simplifié',

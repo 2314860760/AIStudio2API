@@ -2091,6 +2091,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': 'Thinking anti-block',
   'settings.thinkingGuardHelp':
     'For roleplay: guide internal reasoning to stay brief and abstract without repeating sensitive terms and cap thinking effort at low, reducing upstream filter truncation during reasoning; works alongside message rewrite and reply tool',
+  'settings.thinkingDefaultLevel': 'Default thinking level',
+  'settings.thinkingDefaultLevelHelp':
+    'When a request gives no legal thinking setting, fill in this level for thinking-level models and the highest catalog budget for thinking-budget models; an explicit none keeps thinking off, while -1, auto and out-of-range values fall back to this setting',
+  'settings.modelThinkingLevels': 'Per-model thinking level',
+  'settings.modelThinkingLevelsHelp':
+    'Override the default thinking level above for individual models; models not listed use the global level',
+  'settings.thinkingLevelOff': 'Follow upstream',
+  'settings.selectThinkingLevel': 'Select level',
+  'settings.addModelThinkingLevel': 'Add model level',
   'settings.userMessageRewrite': 'User message rewrite',
   'settings.userMessageRewriteHelp':
     'Rewrite Chinese text in user messages to Traditional Chinese or Martian Chinese before sending (leaving assistant history unchanged) and instruct the model to reply in Simplified Chinese by default',

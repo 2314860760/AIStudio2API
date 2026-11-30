@@ -128,6 +128,8 @@ const sections: {
       'continuation_rewrite',
       'continuation_prompt',
       'strip_thought_signatures',
+      'thinking_default_level',
+      'model_thinking_levels',
     ],
   },
   {
@@ -491,6 +493,15 @@ const modelOptions = computed(() => modelIDs.value.map((id) => ({ value: id, lab
 const channelOptions = computed(() =>
   upstreamChannelOptions.map((channel) => ({ value: channel, label: t(channelLabelKey(channel)) })),
 )
+
+// thinkingLevelOptions 是缺省思考注入可选的思考档位
+const thinkingLevelOptions = computed(() => [
+  { value: 'minimal', label: t('pg.minimal') },
+  { value: 'low', label: t('pg.low') },
+  { value: 'medium', label: t('pg.medium') },
+  { value: 'high', label: t('pg.high') },
+  { value: 'extra_high', label: t('pg.extraHigh') },
+])
 
 // hedgeModels 是表单中发起备用请求的模型
 const hedgeModels = computed(() =>
@@ -1483,6 +1494,50 @@ async function saveConfig(): Promise<void> {
               <UiSwitch
                 id="setting-strip-thought-signatures"
                 v-model="form.strip_thought_signatures"
+              />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.thinkingDefaultLevel')"
+              control-id="setting-thinking-default-level"
+              :description="t('settings.thinkingDefaultLevelHelp')"
+              effect="immediate"
+              :changed="changedFields.has('thinking_default_level')"
+              :env="environmentKey('thinking_default_level')"
+            >
+              <UiSelect
+                id="setting-thinking-default-level"
+                v-model="form.thinking_default_level"
+                :class="inputClass"
+              >
+                <option value="off">{{ t('settings.thinkingLevelOff') }}</option>
+                <option
+                  v-for="option in thinkingLevelOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </UiSelect>
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.modelThinkingLevels')"
+              group-id="setting-model-thinking-levels"
+              wide
+              :description="t('settings.modelThinkingLevelsHelp')"
+              effect="immediate"
+              :changed="changedFields.has('model_thinking_levels')"
+              :env="environmentKey('model_thinking_levels')"
+            >
+              <PairRows
+                role="group"
+                aria-labelledby="setting-model-thinking-levels-label"
+                :value="form.model_thinking_levels"
+                :left-options="modelOptions"
+                :left-placeholder="t('settings.selectModel')"
+                :right-options="thinkingLevelOptions"
+                :right-placeholder="t('settings.selectThinkingLevel')"
+                :add-label="t('settings.addModelThinkingLevel')"
+                @change="form.model_thinking_levels = $event"
               />
             </SettingRow>
           </template>

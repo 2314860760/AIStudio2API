@@ -1981,6 +1981,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': '思考防攔截',
   'settings.thinkingGuardHelp':
     '角色扮演場景：引導模型在內部思考中保持簡潔抽象、不複述敏感詞，並將思考強度上限收斂到低檔，降低思考階段觸發上游過濾截斷的機率；可與使用者訊息改寫、回覆工具搭配使用',
+  'settings.thinkingDefaultLevel': '預設思考檔位',
+  'settings.thinkingDefaultLevelHelp':
+    '客戶端請求未給出合法思考設定時，檔位型模型依此檔位補齊，預算型模型取模型目錄中的最高預算；客戶端明確指定 none 時保持關閉，-1、auto 與超出範圍的數值一律改用此處設定',
+  'settings.modelThinkingLevels': '依模型覆寫思考檔位',
+  'settings.modelThinkingLevelsHelp':
+    '為個別模型覆寫上面的預設檔位，未列出的模型沿用全域檔位',
+  'settings.thinkingLevelOff': '跟隨上游',
+  'settings.selectThinkingLevel': '選擇檔位',
+  'settings.addModelThinkingLevel': '新增模型檔位',
   'settings.userMessageRewrite': '使用者訊息改寫',
   'settings.userMessageRewriteHelp':
     '傳送前將使用者訊息中的中文改寫為繁體中文或火星文（不改動模型歷史回答），並在系統指令中要求模型預設以簡體中文回覆',

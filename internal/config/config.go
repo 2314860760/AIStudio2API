@@ -80,6 +80,8 @@ var configKeys = [...]string{
 	"REPLY_TOOL",
 	"USER_MESSAGE_REWRITE",
 	"THINKING_GUARD",
+	"THINKING_DEFAULT_LEVEL",
+	"MODEL_THINKING_LEVELS",
 	"SILLYTAVERN_API_KEYS",
 }
 
@@ -163,6 +165,8 @@ type Config struct {
 	ReplyTool              bool
 	UserMessageRewrite     string
 	ThinkingGuard          bool
+	ThinkingDefaultLevel   string
+	ModelThinkingLevels    string
 	AuthStates             string
 	ListenAddr             string
 	PreviewListenAddr      string
@@ -229,6 +233,7 @@ func Default() Config {
 		ContinuationRewrite:    true,
 		ContinuationPrompt:     DefaultContinuationPrompt,
 		UserMessageRewrite:     UserMessageRewriteOff,
+		ThinkingDefaultLevel:   ThinkingDefaultLevelMedium,
 		AuthStates:             defaultAuthStates,
 		ListenAddr:             defaultListenAddr,
 		PreviewListenAddr:      defaultPreviewListenAddr,
@@ -285,6 +290,8 @@ var configSetters = map[string]func(*Config, string) error{
 	"REPLY_TOOL":               boolSetter("REPLY_TOOL", func(c *Config) *bool { return &c.ReplyTool }),
 	"USER_MESSAGE_REWRITE":     textSetter(func(c *Config) *string { return &c.UserMessageRewrite }, lowerTrim),
 	"THINKING_GUARD":           boolSetter("THINKING_GUARD", func(c *Config) *bool { return &c.ThinkingGuard }),
+	"THINKING_DEFAULT_LEVEL":   textSetter(func(c *Config) *string { return &c.ThinkingDefaultLevel }, lowerTrim),
+	"MODEL_THINKING_LEVELS":    textSetter(func(c *Config) *string { return &c.ModelThinkingLevels }, strings.TrimSpace),
 	"LOG_MAX_TOTAL_MB":         intSetter("LOG_MAX_TOTAL_MB", func(c *Config) *int { return &c.LogMaxTotalMB }),
 	"WARM_WORKER_LIMIT":        intSetter("WARM_WORKER_LIMIT", func(c *Config) *int { return &c.WarmWorkerLimit }),
 	"MAX_ACTIVE_WORKERS":       intSetter("MAX_ACTIVE_WORKERS", func(c *Config) *int { return &c.MaxActiveWorkers }),
@@ -474,6 +481,14 @@ var configChecks = []configCheck{
 		_, err := ParseModelChannels(c.ModelChannels)
 		return err
 	}},
+	{[]string{"THINKING_DEFAULT_LEVEL"}, func(c Config) error {
+		_, err := ParseThinkingDefaultLevel(c.ThinkingDefaultLevel)
+		return err
+	}},
+	{[]string{"MODEL_THINKING_LEVELS"}, func(c Config) error {
+		_, err := ParseModelThinkingLevels(c.ModelThinkingLevels)
+		return err
+	}},
 	{[]string{"MODEL_ACCOUNTS"}, func(c Config) error {
 		_, err := ParseModelAccounts(c.ModelAccounts)
 		return err
@@ -621,6 +636,8 @@ func (c Config) envValues() map[string]string {
 		"REPLY_TOOL":               strconv.FormatBool(c.ReplyTool),
 		"USER_MESSAGE_REWRITE":     c.UserMessageRewrite,
 		"THINKING_GUARD":           strconv.FormatBool(c.ThinkingGuard),
+		"THINKING_DEFAULT_LEVEL":   c.ThinkingDefaultLevel,
+		"MODEL_THINKING_LEVELS":    c.ModelThinkingLevels,
 		"AISTUDIO_AUTH_STATES":     c.AuthStates,
 		"LISTEN_ADDR":              c.ListenAddr,
 		"PREVIEW_LISTEN_ADDR":      c.PreviewListenAddr,
@@ -904,6 +921,59 @@ func ParseModelChannels(value string) (map[string]string, error) {
 		channels[model] = channel
 	}
 	return channels, nil
+}
+
+// ThinkingDefaultLevelOff 表示不注入缺省思考档位，沿用上游默认
+const ThinkingDefaultLevelOff = "off"
+
+// ThinkingDefaultLevelMedium 是缺省思考档位的出厂值
+const ThinkingDefaultLevelMedium = "medium"
+
+// thinkingLevelOptions 是缺省思考档位与按模型覆盖可取的取值
+var thinkingLevelOptions = map[string]bool{
+	ThinkingDefaultLevelOff: true,
+	"minimal":               true,
+	"low":                   true,
+	"medium":                true,
+	"high":                  true,
+	"xhigh":                 true,
+	"extra_high":            true,
+	"max":                   true,
+}
+
+// ParseThinkingDefaultLevel 校验缺省思考档位，返回空串表示不注入
+func ParseThinkingDefaultLevel(value string) (string, error) {
+	level := strings.ToLower(strings.TrimSpace(value))
+	if level == "" || level == ThinkingDefaultLevelOff {
+		return "", nil
+	}
+	if !thinkingLevelOptions[level] {
+		return "", fmt.Errorf("THINKING_DEFAULT_LEVEL 必须是 off、minimal、low、medium、high、xhigh、extra_high 或 max，%q 不符合", value)
+	}
+	return level, nil
+}
+
+// ParseModelThinkingLevels 解析逗号分隔的 模型 ID:档位，返回按模型覆盖的缺省思考档位，
+// 键为去掉 models/ 前缀的小写模型 ID，档位为 off 时该模型不注入
+func ParseModelThinkingLevels(value string) (map[string]string, error) {
+	levels := make(map[string]string)
+	for _, item := range strings.Split(value, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		index := strings.LastIndexByte(item, ':')
+		model := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(item[:max(index, 0)]), "models/"))
+		level := strings.ToLower(strings.TrimSpace(item[index+1:]))
+		if index < 0 || model == "" || !thinkingLevelOptions[level] {
+			return nil, fmt.Errorf("MODEL_THINKING_LEVELS 的每一项写成 模型 ID:档位，%q 不符合", item)
+		}
+		if _, exists := levels[model]; exists {
+			return nil, fmt.Errorf("MODEL_THINKING_LEVELS 中模型 %s 重复", model)
+		}
+		levels[model] = level
+	}
+	return levels, nil
 }
 
 // parseUpstreamChannels 把逗号分隔的通道列表拆成去空白的小写名称

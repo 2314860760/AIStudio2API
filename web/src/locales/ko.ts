@@ -2062,6 +2062,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': '사고 차단 방지',
   'settings.thinkingGuardHelp':
     '롤플레이용: 내부 사고를 간결하고 추상적으로 유지하며 민감한 표현을 반복하지 않도록 안내하고 사고 강도 상한을 낮음으로 제한해 사고 단계의 업스트림 필터 차단을 줄입니다. 메시지 변환 및 응답 도구와 함께 사용할 수 있습니다',
+  'settings.thinkingDefaultLevel': '기본 사고 수준',
+  'settings.thinkingDefaultLevelHelp':
+    '요청에 유효한 사고 설정이 없을 때 수준형 모델은 이 수준으로 채우고, 예산형 모델은 모델 카탈로그의 최대 예산을 사용합니다. 명시적 none 은 끈 상태로 두고, -1·auto·범위를 벗어난 값은 이 설정을 따릅니다',
+  'settings.modelThinkingLevels': '모델별 사고 수준',
+  'settings.modelThinkingLevelsHelp':
+    '특정 모델에서 위의 기본 수준을 재정의합니다. 목록에 없는 모델은 전역 설정을 사용합니다',
+  'settings.thinkingLevelOff': '업스트림 따르기',
+  'settings.selectThinkingLevel': '수준 선택',
+  'settings.addModelThinkingLevel': '모델별 수준 추가',
   'settings.userMessageRewrite': '사용자 메시지 변환',
   'settings.userMessageRewriteHelp':
     '전송 전 사용자 메시지의 중국어를 번체 또는 화성문으로 변환하고(모델의 이전 응답은 유지), 시스템 지시에서 기본 응답 언어를 간체 중국어로 지정합니다',

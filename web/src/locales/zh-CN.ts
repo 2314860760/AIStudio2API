@@ -1972,6 +1972,15 @@ export const messages = {
   'settings.thinkingGuard': '思考防拦截',
   'settings.thinkingGuardHelp':
     '角色扮演场景：引导模型在内部思考中保持简洁抽象、不复述敏感词，并将思考强度上限收敛到低档，降低思考阶段触发上游过滤截断的概率；可与用户消息改写、回复工具配合使用',
+  'settings.thinkingDefaultLevel': '默认思考档位',
+  'settings.thinkingDefaultLevelHelp':
+    '客户端请求未给出合法思考设置时，档位型模型按此档位补齐，预算型模型取模型目录中的最高预算；客户端显式 none 时保持关闭，-1、auto 与超出范围的数值一律改用这里的设置',
+  'settings.modelThinkingLevels': '按模型覆盖思考档位',
+  'settings.modelThinkingLevelsHelp':
+    '为个别模型覆盖上面的默认档位，未列出的模型沿用全局档位',
+  'settings.thinkingLevelOff': '跟随上游',
+  'settings.selectThinkingLevel': '选择档位',
+  'settings.addModelThinkingLevel': '添加模型档位',
   'settings.userMessageRewrite': '用户消息改写',
   'settings.userMessageRewriteHelp':
     '发送前把用户消息中的中文改写为繁体中文或火星文（不改模型历史回答），并在系统指令中要求模型默认以简体中文回复',

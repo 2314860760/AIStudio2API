@@ -434,6 +434,8 @@ type requestSettings struct {
 	replyTool          bool
 	userMessageRewrite string
 	thinkingGuard      bool
+	// thinkingFallback 是客户端未给出合法思考设置时采用的缺省思考设置
+	thinkingFallback aistudio.ThinkingFallback
 	// sillyTavernKeys 是 For SillyTavern 各项生效的 API key，为空时对全部请求生效
 	sillyTavernKeys []string
 }
@@ -449,8 +451,22 @@ func requestSettingsOf(cfg config.Config) *requestSettings {
 		replyTool:          cfg.ReplyTool,
 		userMessageRewrite: cfg.UserMessageRewrite,
 		thinkingGuard:      cfg.ThinkingGuard,
+		thinkingFallback:   thinkingFallbackOf(cfg),
 		sillyTavernKeys:    config.ScopedAPIKeys(cfg.SillyTavernAPIKeys, cfg.ProxyAPIKey),
 	}
+}
+
+// thinkingFallbackOf 返回按设置补齐的缺省思考档位与按模型覆盖，取值无效时退回不注入
+func thinkingFallbackOf(cfg config.Config) aistudio.ThinkingFallback {
+	level, err := config.ParseThinkingDefaultLevel(cfg.ThinkingDefaultLevel)
+	if err != nil {
+		level = ""
+	}
+	models, err := config.ParseModelThinkingLevels(cfg.ModelThinkingLevels)
+	if err != nil {
+		models = nil
+	}
+	return aistudio.ThinkingFallback{Level: level, Models: models}
 }
 
 // sillyTavern 判断请求所用的 API key 是否在 For SillyTavern 各项的生效范围内
@@ -507,12 +523,16 @@ func (manager *runtimeManager) CountTokens(ctx context.Context, request aistudio
 
 // Generate 由当前生成服务生成事件流
 func (manager *runtimeManager) Generate(ctx context.Context, request aistudio.GenerateRequest) (<-chan aistudio.Event, error) {
-	if settings := manager.settings.Load(); settings != nil && settings.sillyTavern(ctx) {
-		request.ReplyTool = request.ReplyTool || settings.replyTool
-		if request.UserMessageRewrite == "" {
-			request.UserMessageRewrite = settings.userMessageRewrite
+	if settings := manager.settings.Load(); settings != nil {
+		// 缺省思考注入对所有 API key 生效，与 For SillyTavern 的生效范围无关
+		request.ThinkingFallback = settings.thinkingFallback
+		if settings.sillyTavern(ctx) {
+			request.ReplyTool = request.ReplyTool || settings.replyTool
+			if request.UserMessageRewrite == "" {
+				request.UserMessageRewrite = settings.userMessageRewrite
+			}
+			request.ThinkingGuard = request.ThinkingGuard || settings.thinkingGuard
 		}
-		request.ThinkingGuard = request.ThinkingGuard || settings.thinkingGuard
 	}
 	current, done := manager.generation()
 	defer done()

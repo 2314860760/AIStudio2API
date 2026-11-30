@@ -811,8 +811,12 @@ func (c *Client) Generate(ctx context.Context, request GenerateRequest) (<-chan 
 			return nil, err
 		}
 	}
+	// 思考防拦截开启时由它决定思考档位，否则按设置补齐客户端未指定的思考设置；
+	// Build 与写代码助手已由 assistantThinkingLevel 默认为 high，不再按缺省档位覆盖
 	if thinkingGuardEligible(request, entry) {
 		request = applyThinkingGuard(request, entry)
+	} else if !build && !assistant && thinkingFallbackEligible(request, entry) {
+		request = applyThinkingFallback(request, entry)
 	}
 	restoring := request.restoreModelTurns && !build && !assistant && !route.IsAgent()
 	if restoring && c.turns != nil {

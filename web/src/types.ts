@@ -464,6 +464,8 @@ export interface ServiceConfig {
   reply_tool: boolean
   user_message_rewrite: 'off' | 'traditional' | 'martian'
   thinking_guard: boolean
+  thinking_default_level: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'extra_high'
+  model_thinking_levels: string
   strip_thought_signatures: boolean
   first_event_hedge: string
   first_event_hedge_models: string

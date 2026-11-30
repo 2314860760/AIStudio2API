@@ -2122,6 +2122,15 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingGuard': 'Denkphase-Filterschutz',
   'settings.thinkingGuardHelp':
     'Für Rollenspiele: Hält die interne Denkphase kurz und abstrakt ohne Wiederholung sensibler Begriffe und begrenzt die Denkintensität auf niedrig, um Filterabbrüche während der Denkphase zu verringern; kombinierbar mit Nachrichtenumschreibung und Antwort-Tool',
+  'settings.thinkingDefaultLevel': 'Standard-Denkniveau',
+  'settings.thinkingDefaultLevelHelp':
+    'Wenn eine Anfrage keine gültige Denkeinstellung enthält, erhalten Denkniveau-Modelle dieses Niveau und Denkbudget-Modelle das höchste Budget im Modellkatalog; ein explizites none lässt das Denken aus, während -1, auto und Werte außerhalb des Bereichs dieser Einstellung folgen',
+  'settings.modelThinkingLevels': 'Denkniveau je Modell',
+  'settings.modelThinkingLevelsHelp':
+    'Überschreibt das Standardniveau oben für einzelne Modelle; nicht gelistete Modelle verwenden das globale Niveau',
+  'settings.thinkingLevelOff': 'Upstream folgen',
+  'settings.selectThinkingLevel': 'Niveau wählen',
+  'settings.addModelThinkingLevel': 'Modell-Niveau hinzufügen',
   'settings.userMessageRewrite': 'Benutzernachrichten umschreiben',
   'settings.userMessageRewriteHelp':
     'Wandelt chinesischen Text in Benutzernachrichten vor dem Senden in traditionelles Chinesisch oder Mars-Schrift um (Verlauf des Modells bleibt unverändert) und weist das Modell an, standardmäßig auf vereinfachtem Chinesisch zu antworten',
