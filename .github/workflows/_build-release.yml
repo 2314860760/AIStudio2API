@@ -80,6 +80,22 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -tags netgo,osusergo \
             -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' $link" \
             -o bin/aistudio2api ./cmd/aistudio2api
+      - name: Verify injection
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        # -X 指向不存在的符号会被链接器静默忽略，必须断言，否则更新会安静地指回上游
+        run: |
+          set -e
+          if ! grep -aqF "github.com/${{ github.repository }}" bin/aistudio2api; then
+            echo "::error::二进制未注入本仓库地址，在线更新会指向 ${{ github.repository }} 之外的仓库"
+            exit 1
+          fi
+          if ! grep -aqF "$TAG" bin/aistudio2api; then
+            echo "::error::二进制未注入版本号 $TAG，更新检查不会启用"
+            exit 1
+          fi
+          echo "注入校验通过：${{ github.repository }} / $TAG"
       - name: Package
         shell: bash
         env:
@@ -131,6 +147,21 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath \
             -ldflags="-s -w -extldflags '-Wl,--gc-sections -Wl,--icf=safe' $link" \
             -o bin/aistudio2api.exe ./cmd/aistudio2api
+      - name: Verify injection
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -e
+          if ! grep -aqF "github.com/${{ github.repository }}" bin/aistudio2api.exe; then
+            echo "::error::二进制未注入本仓库地址，在线更新会指向 ${{ github.repository }} 之外的仓库"
+            exit 1
+          fi
+          if ! grep -aqF "$TAG" bin/aistudio2api.exe; then
+            echo "::error::二进制未注入版本号 $TAG，更新检查不会启用"
+            exit 1
+          fi
+          echo "注入校验通过：${{ github.repository }} / $TAG"
       - name: Package
         shell: bash
         env:
