@@ -1,11 +1,12 @@
 name: Downstream Build And Release
 
 # 可复用的构建与发版流程，由 upstream-sync.yml 与 downstream-release.yml 调用。
-# 只构建 linux-amd64 与 windows-amd64（上游是四平台全量，含 macOS 与桌面版，慢且易受签名环节影响）。
+# 只构建 linux-amd64 与 windows-amd64（上游是四平台全量，含 macOS，慢且易受签名环节影响）。
 # 产物名必须与 internal/app/update_cli.go 的 releasePackage 一致：
 #   aistudio2api-<tag>-linux-amd64.tar.gz / aistudio2api-<tag>-windows-amd64.zip
 # 构建时把在线更新的仓库地址注入为本仓库，客户端检查更新不会跑去上游。
-# 注意：本流程构建命令行版；若实际运行 Wails 桌面版，Windows 需 -tags desktop,production 并生成 syso。
+# Windows 构建 Wails 桌面版（-tags desktop,production），与上游发行的形态一致：
+# 上游的 windows 资产本身就是 GUI 程序，编成命令行版会把用户的界面换掉。
 
 on:
   workflow_call:
@@ -135,17 +136,41 @@ jobs:
       - uses: ./.github/actions/static-libraries
         with:
           target: windows-amd64
+      - name: Generate Windows resources
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        # Windows 的 FILEVERSION 是 4 个 16 位整数，日期版本 1.20261201.1 会溢出，
+        # 这里映射成 主.年.月日.序号（如 1.26.1201.1），仅供资源信息展示；
+        # 程序内显示的版本仍由 -X version 注入的完整 tag 决定
+        run: |
+          set -o pipefail
+          core="${TAG#v}"
+          IFS=. read -r v_major v_day v_seq <<< "$core"
+          if [ "${#v_day}" = "8" ] && [ -n "$v_seq" ]; then
+            file_version="${v_major}.${v_day:2:2}.${v_day:4:4}.${v_seq}"
+          else
+            file_version="1.0.0.0"
+          fi
+          echo "Windows 资源版本: $file_version"
+          mkdir -p bin
+          CGO_ENABLED=0 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          jq --arg v "$file_version" '.fixed.file_version = $v | .info["0000"].ProductVersion = $v' build/windows/info.json > bin/info.json
+          wails3 generate syso -arch amd64 -icon build/windows/icon.ico \
+            -manifest build/windows/wails.exe.manifest -info bin/info.json \
+            -out cmd/aistudio2api/rsrc_windows_amd64.syso
       - name: Build
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
+        # 桌面版：运行中的实例是 Wails GUI 版，编成命令行版会把用户界面换掉
         run: |
           link="-X $MODULE/internal/app.releaseRepo=${{ github.server_url }}/${{ github.repository }}"
           link="$link -X $MODULE/internal/app.version=$TAG"
           mkdir -p bin
           CC=x86_64-w64-mingw32-clang CXX=x86_64-w64-mingw32-clang++ \
-          GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath \
-            -ldflags="-s -w -extldflags '-Wl,--gc-sections -Wl,--icf=safe' $link" \
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -tags desktop,production \
+            -ldflags="-s -w -H windowsgui -extldflags '-Wl,--gc-sections -Wl,--icf=safe' $link" \
             -o bin/aistudio2api.exe ./cmd/aistudio2api
       - name: Verify injection
         shell: bash
