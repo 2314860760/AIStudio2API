@@ -1,4 +1,4 @@
-name: Build And Release
+name: Downstream Build And Release
 
 # 可复用的构建与发版流程，由 upstream-sync.yml 与 downstream-release.yml 调用。
 # 只构建 linux-amd64 与 windows-amd64（上游是四平台全量，含 macOS 与桌面版，慢且易受签名环节影响）。
