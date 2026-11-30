@@ -1,0 +1,48 @@
+# 下游私有流水线：合并上游后自动校验，防止本地补丁被上游合并冲掉
+# 触发：push 到 main（合并上游后 push 也走这里）
+# 说明：此为下游专属文件，上游不会有同名文件，合并上游时不会冲突
+main:
+  push:
+    - name: checks
+      stages:
+        - name: 前端构建与检查
+          image: node:22-bookworm
+          script: |
+            set -e
+            cd web
+            npm ci
+            npx vp build
+            npm run typecheck
+            npm run lint
+            npm run format:check
+
+        - name: Go 校验
+          image: golang:1.27-bookworm
+          script: |
+            set -e
+            # 前端产物可能因 stage 环境隔离而不可见，缺失时放占位文件让 go:embed 能编译
+            # 真实前端校验已在上一个 stage 完成
+            if [ ! -d internal/webui/dist ] || [ -z "$(ls -A internal/webui/dist 2>/dev/null)" ]; then
+              mkdir -p internal/webui/dist
+              echo "downstream ci placeholder" > internal/webui/dist/index.html
+            fi
+
+            # 与上游 .github/actions/static-libraries 一致
+            SM=v158.0.1-aistudio2api.2
+            LW=v1.6.0-aistudio2api.1
+            TARGET=linux-amd64-gnu
+            mkdir -p /tmp/sm /tmp/lw
+            curl -fsSL "https://github.com/Mag1cFall/firefox/releases/download/$SM/spidermonkey-$SM-$TARGET.tar.gz" | tar -xz -C /tmp/sm
+            curl -fsSL "https://github.com/Mag1cFall/libwebp/releases/download/$LW/libwebp-$LW-$TARGET.tar.gz" | tar -xz -C /tmp/lw
+
+            export CGO_ENABLED=1
+            export CGO_CPPFLAGS="-I/tmp/sm/include -I/tmp/lw/include"
+            export CGO_LDFLAGS="-L/tmp/sm/lib -L/tmp/lw/lib"
+
+            go vet -mod=readonly -trimpath ./...
+            go test -mod=readonly -trimpath -vet=off ./cmd/... ./internal/...
+            go build -mod=readonly -trimpath ./cmd/aistudio2api
+
+env:
+  GOTOOLCHAIN: auto
+  GOPROXY: https://goproxy.cn,direct
