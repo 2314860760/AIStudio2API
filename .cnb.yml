@@ -19,7 +19,7 @@ main:
         - name: Go 校验
           image: golang:1.27-bookworm
           script: |
-            set -e
+            set -euo pipefail
             # 前端产物可能因 stage 环境隔离而不可见，缺失时放占位文件让 go:embed 能编译
             # 真实前端校验已在上一个 stage 完成
             if [ ! -d internal/webui/dist ] || [ -z "$(ls -A internal/webui/dist 2>/dev/null)" ]; then
@@ -28,12 +28,13 @@ main:
             fi
 
             # 与上游 .github/actions/static-libraries 一致
+            # --no-same-owner：构建容器没有 chown 权限，GNU tar 默认恢复属主会失败
             SM=v158.0.1-aistudio2api.2
             LW=v1.6.0-aistudio2api.1
             TARGET=linux-amd64-gnu
             mkdir -p /tmp/sm /tmp/lw
-            curl -fsSL "https://github.com/Mag1cFall/firefox/releases/download/$SM/spidermonkey-$SM-$TARGET.tar.gz" | tar -xz -C /tmp/sm
-            curl -fsSL "https://github.com/Mag1cFall/libwebp/releases/download/$LW/libwebp-$LW-$TARGET.tar.gz" | tar -xz -C /tmp/lw
+            curl -fsSL "https://github.com/Mag1cFall/firefox/releases/download/$SM/spidermonkey-$SM-$TARGET.tar.gz" | tar -xz --no-same-owner -C /tmp/sm
+            curl -fsSL "https://github.com/Mag1cFall/libwebp/releases/download/$LW/libwebp-$LW-$TARGET.tar.gz" | tar -xz --no-same-owner -C /tmp/lw
 
             export CGO_ENABLED=1
             export CGO_CPPFLAGS="-I/tmp/sm/include -I/tmp/lw/include"
