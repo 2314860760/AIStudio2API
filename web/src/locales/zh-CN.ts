@@ -1976,8 +1976,7 @@ export const messages = {
   'settings.thinkingDefaultLevelHelp':
     '客户端请求未给出合法思考设置时，档位型模型按此档位补齐，预算型模型取模型目录中的最高预算；客户端显式 none 时保持关闭，-1、auto 与超出范围的数值一律改用这里的设置',
   'settings.modelThinkingLevels': '按模型覆盖思考档位',
-  'settings.modelThinkingLevelsHelp':
-    '为个别模型覆盖上面的默认档位，未列出的模型沿用全局档位',
+  'settings.modelThinkingLevelsHelp': '为个别模型覆盖上面的默认档位，未列出的模型沿用全局档位',
   'settings.thinkingLevelOff': '跟随上游',
   'settings.selectThinkingLevel': '选择档位',
   'settings.addModelThinkingLevel': '添加模型档位',

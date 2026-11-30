@@ -2131,7 +2131,7 @@ export const messages: Record<TranslationKey, string> = {
     "Lorsqu'une requête ne fournit aucun réglage de réflexion valide, les modèles à niveaux utilisent ce niveau et les modèles à budget le budget maximal du catalogue ; un none explicite laisse la réflexion désactivée, tandis que -1, auto et les valeurs hors limites suivent ce réglage",
   'settings.modelThinkingLevels': 'Niveau de réflexion par modèle',
   'settings.modelThinkingLevelsHelp':
-    "Remplace le niveau par défaut ci-dessus pour certains modèles ; les modèles non listés utilisent le niveau global",
+    'Remplace le niveau par défaut ci-dessus pour certains modèles ; les modèles non listés utilisent le niveau global',
   'settings.thinkingLevelOff': "Suivre l'amont",
   'settings.selectThinkingLevel': 'Choisir un niveau',
   'settings.addModelThinkingLevel': 'Ajouter un niveau par modèle',

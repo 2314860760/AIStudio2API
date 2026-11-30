@@ -1985,8 +1985,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.thinkingDefaultLevelHelp':
     '客戶端請求未給出合法思考設定時，檔位型模型依此檔位補齊，預算型模型取模型目錄中的最高預算；客戶端明確指定 none 時保持關閉，-1、auto 與超出範圍的數值一律改用此處設定',
   'settings.modelThinkingLevels': '依模型覆寫思考檔位',
-  'settings.modelThinkingLevelsHelp':
-    '為個別模型覆寫上面的預設檔位，未列出的模型沿用全域檔位',
+  'settings.modelThinkingLevelsHelp': '為個別模型覆寫上面的預設檔位，未列出的模型沿用全域檔位',
   'settings.thinkingLevelOff': '跟隨上游',
   'settings.selectThinkingLevel': '選擇檔位',
   'settings.addModelThinkingLevel': '新增模型檔位',
