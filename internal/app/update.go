@@ -30,8 +30,10 @@ import (
 	"github.com/Mag1cFall/AIStudio2API/internal/api"
 )
 
-// releaseRepo 为 GitHub 仓库网页根地址，在线更新的跳转、Atom 订阅与发行包下载均基于此地址
-const releaseRepo = "https://github.com/Mag1cFall/AIStudio2API"
+// releaseRepo 为 GitHub 仓库网页根地址，在线更新的跳转、Atom 订阅与发行包下载均基于此地址。
+// 下游发版构建经 -ldflags "-X github.com/Mag1cFall/AIStudio2API/internal/app.releaseRepo=..." 注入为下游仓库，
+// 未注入的本地构建沿用上游地址；非发行版构建的更新检查本身不启用，故本地构建不受影响。
+var releaseRepo = "https://github.com/Mag1cFall/AIStudio2API"
 
 // releaseCheckInterval 为成功读取最新发行版本后的缓存时长
 const releaseCheckInterval = time.Hour

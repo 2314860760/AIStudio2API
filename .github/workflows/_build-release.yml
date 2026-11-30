@@ -1,0 +1,172 @@
+name: Build And Release
+
+# 可复用的构建与发版流程，由 upstream-sync.yml 与 downstream-release.yml 调用。
+# 只构建 linux-amd64 与 windows-amd64（上游是四平台全量，含 macOS 与桌面版，慢且易受签名环节影响）。
+# 产物名必须与 internal/app/update_cli.go 的 releasePackage 一致：
+#   aistudio2api-<tag>-linux-amd64.tar.gz / aistudio2api-<tag>-windows-amd64.zip
+# 构建时把在线更新的仓库地址注入为本仓库，客户端检查更新不会跑去上游。
+# 注意：本流程构建命令行版；若实际运行 Wails 桌面版，Windows 需 -tags desktop,production 并生成 syso。
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 发布用的 tag，同时作为二进制的版本号
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GOTOOLCHAIN: local
+  MODULE: github.com/Mag1cFall/AIStudio2API
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.18.0'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build Frontend
+        working-directory: web
+        run: |
+          npm ci
+          npx vp build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend
+          path: internal/webui/dist
+          retention-days: 1
+
+  build-linux-amd64:
+    needs: frontend
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend
+          path: internal/webui/dist
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - uses: ./.github/actions/static-libraries
+        with:
+          target: linux-amd64
+      - name: Build
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          link="-X $MODULE/internal/app.releaseRepo=${{ github.server_url }}/${{ github.repository }}"
+          link="$link -X $MODULE/internal/app.version=$TAG"
+          mkdir -p bin
+          CC="zig cc -target x86_64-linux-musl" CXX="zig c++ -target x86_64-linux-musl" \
+          GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -tags netgo,osusergo \
+            -ldflags="-s -w -linkmode external -extldflags '-static -Wl,--strip-all -Wl,--gc-sections' $link" \
+            -o bin/aistudio2api ./cmd/aistudio2api
+      - name: Package
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          name="aistudio2api-${TAG}-linux-amd64"
+          mkdir -p "dist/$name"
+          mv bin/aistudio2api "dist/$name/"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-linux-amd64
+          path: dist/*.tar.gz
+          retention-days: 7
+
+  build-windows-amd64:
+    needs: frontend
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend
+          path: internal/webui/dist
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Windows C Compiler
+        run: |
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/static-libraries
+        with:
+          target: windows-amd64
+      - name: Build
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          link="-X $MODULE/internal/app.releaseRepo=${{ github.server_url }}/${{ github.repository }}"
+          link="$link -X $MODULE/internal/app.version=$TAG"
+          mkdir -p bin
+          CC=x86_64-w64-mingw32-clang CXX=x86_64-w64-mingw32-clang++ \
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath \
+            -ldflags="-s -w -extldflags '-Wl,--gc-sections -Wl,--icf=safe' $link" \
+            -o bin/aistudio2api.exe ./cmd/aistudio2api
+      - name: Package
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          name="aistudio2api-${TAG}-windows-amd64"
+          mkdir -p "dist/$name"
+          mv bin/aistudio2api.exe "dist/$name/"
+          (cd dist && zip -q -9 -r "$name.zip" "$name")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-windows-amd64
+          path: dist/*.zip
+          retention-days: 7
+
+  release:
+    needs: [build-linux-amd64, build-windows-amd64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: 'packages-*'
+          merge-multiple: true
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          ls -lh dist
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --title "$RELEASE_TAG" --generate-notes
+          fi

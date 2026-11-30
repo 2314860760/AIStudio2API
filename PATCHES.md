@@ -61,3 +61,44 @@ go test ./internal/aistudio/ -run TestApplyThinkingFallback
 
 `.cnb.yml`（新增，上游不存在）：push 到 main 时跑前端构建/typecheck/lint/format 与
 `go vet` / `go test` / `go build`。上游的 `.github/workflows` 保留不动。
+
+## 补丁 3：在线更新指向本仓库
+
+**目的**：客户端检查更新时看本仓库的 Release，而不是上游。
+
+**做法**：`releaseRepo` 从 `const` 改为 `var`，发版构建时用 ldflags 注入本仓库地址：
+
+```
+-X github.com/Mag1cFall/AIStudio2API/internal/app.releaseRepo=https://github.com/<owner>/<repo>
+```
+
+代码里不写死用户名，换仓库或换 fork 都不用改源码。未注入的本地构建沿用上游地址，
+但非发行版构建（`internal/app.version` 为空）本身不启用更新检查，所以本地不受影响。
+
+**为什么不用改更新逻辑**：GitHub 原生支持 `/releases/latest` 302 跳转、`/releases.atom`、
+`/releases/download/<tag>/<file>`，与上游现成实现完全兼容，只需换仓库根地址。
+
+**改动点**
+
+| 文件 | 位置 | 职责 |
+| --- | --- | --- |
+| `internal/app/update.go` | `releaseRepo` 常量 | `const` 改 `var`，供 ldflags 注入 |
+
+**发版 tag 规则**：本仓库的 tag 必须比上游大且是正式版（不带 `-` 后缀），
+否则 `semver.Compare` 判不出"有新版本"。
+
+## 补丁 4：GitHub Actions 自动同步与发版
+
+| 文件 | 触发 | 职责 |
+| --- | --- | --- |
+| `.github/workflows/_build-release.yml` | 被调用 | 构建 linux-amd64 / windows-amd64 并发 Release |
+| `.github/workflows/upstream-sync.yml` | 每日 02:00 + 手动 | 合并上游 → 冲突则放弃 → 成功则升版本打 tag → 调用构建 |
+| `.github/workflows/downstream-release.yml` | 手动推 `v*` tag | 调用构建 |
+
+**关键约束**：用 `GITHUB_TOKEN` 推送的提交与 tag **不会**触发 `on: push` 的 workflow，
+所以合并、打 tag、构建必须在同一次运行内串起来，不能靠 tag 触发。手动推 tag 用的是个人令牌，
+则会正常触发。
+
+**冲突策略**：合并冲突时 `git merge --abort`，不推送、不打 tag、不发版，
+workflow 保持成功（避免失败邮件），冲突文件写进运行摘要，等人工处理。
+处理方式见本文件顶部的同步说明。

@@ -1,0 +1,20 @@
+name: Downstream Release
+
+# 手动发版入口：手动推一个 v* tag 时构建并发布。
+# 日常的上游同步发版由 upstream-sync.yml 自动完成，两者的构建逻辑都在 _build-release.yml。
+# 注意：用 GITHUB_TOKEN 推的 tag 不会触发本 workflow，那种情况由 upstream-sync 直接调用构建流程。
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: ./.github/workflows/_build-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+    permissions:
+      contents: write

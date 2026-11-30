@@ -1,0 +1,96 @@
+name: Upstream Sync
+
+# 定时把上游 Mag1cFall/AIStudio2API 合入本仓库，合并成功则自动升版本、打 tag 并触发构建发版。
+# 冲突时直接放弃本次合并（不推、不打 tag、不发版），只留下运行摘要，等人工处理后再跑。
+# 之所以在同一个 workflow 里串起"合并 + 构建 + 发版"：用 GITHUB_TOKEN 推送的提交不会触发
+# on: push 的 workflow，靠打 tag 去触发发版流程是收不到事件的，必须同一次运行内调用。
+
+on:
+  schedule:
+    # 每天 UTC 18:00（北京时间 02:00）检查一次上游
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Merge upstream
+        id: merge
+        shell: bash
+        run: |
+          set -o pipefail
+          git remote add upstream https://github.com/Mag1cFall/AIStudio2API.git 2>/dev/null || true
+          git fetch --tags --no-recurse-submodules upstream main
+          before=$(git rev-parse HEAD)
+          if ! git merge --no-edit upstream/main; then
+            conflicted=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+            git merge --abort || true
+            echo "::warning::上游合并冲突，已放弃本次合并，等待人工处理：${conflicted}"
+            {
+              echo "## 上游合并冲突，本次跳过"
+              echo ""
+              echo "冲突文件：\`${conflicted}\`"
+              echo ""
+              echo "处理方式：本地 \`git sync-upstream\` 合并后按 PATCHES.md 恢复补丁，"
+              echo "解完冲突推上来即可；修复前每天的定时任务都不会推任何东西。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(git rev-parse HEAD)" = "$before" ]; then
+            echo "上游没有新提交"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git log --oneline "$before"..HEAD | head -20 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push merge and bump version
+        id: tag
+        if: steps.merge.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          git push origin HEAD:main
+          latest=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | head -1)
+          core="${latest#v}"
+          core="${core%%-*}"
+          major=$(echo "$core" | cut -d. -f1); major=${major:-0}
+          minor=$(echo "$core" | cut -d. -f2); minor=${minor:-0}
+          patch=$(echo "$core" | cut -d. -f3); patch=${patch:-0}
+          tag="v${major}.${minor}.$((patch + 1))"
+          git tag "$tag"
+          git push origin "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 已合入上游并发布 $tag"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.tag != ''
+    uses: ./.github/workflows/_build-release.yml
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+    permissions:
+      contents: write
