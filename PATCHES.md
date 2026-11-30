@@ -84,8 +84,12 @@ go test ./internal/aistudio/ -run TestApplyThinkingFallback
 | --- | --- | --- |
 | `internal/app/update.go` | `releaseRepo` 常量 | `const` 改 `var`，供 ldflags 注入 |
 
-**发版 tag 规则**：本仓库的 tag 必须比上游大且是正式版（不带 `-` 后缀），
-否则 `semver.Compare` 判不出"有新版本"。
+**发版 tag 规则**：使用日期版本号 `v1.<YYYYMMDD>.<当日序号>`（如 `v1.20261201.1`）。
+
+- 与上游的 `v0.x` 序列**永不重叠**，不会出现同名不同提交的 tag 冲突
+- 一定大于任何 `v0.x`（semver 比 major），客户端能正确判定"有新版本"
+- 同一天多次发版时序号递增，仍严格大于前一天的版本
+- 同步脚本用 `git fetch --no-tags` 拉上游，不把上游 tag 带进本仓库
 
 ## 补丁 4：GitHub Actions 自动同步与发版
 
@@ -102,3 +106,10 @@ go test ./internal/aistudio/ -run TestApplyThinkingFallback
 **冲突策略**：合并冲突时 `git merge --abort`，不推送、不打 tag、不发版，
 workflow 保持成功（避免失败邮件），冲突文件写进运行摘要，等人工处理。
 处理方式见本文件顶部的同步说明。
+
+**每日发版的额外措施**
+
+- 同步频率：每 6 小时检查一次上游，无新提交只做一次 fetch 就退出，不空跑构建。
+- Release 保留：只保留最近 10 个版本，更旧的自动删除（tag 保留，历史可查），避免每日产物撑爆仓库。
+- 拉上游用 `--no-tags`：上游近乎每日发版，若把上游 tag 一并拉入，一旦与本地日期 tag 同名会报
+  `would clobber existing tag`，同步会静默失效。

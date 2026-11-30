@@ -2,13 +2,17 @@ name: Upstream Sync
 
 # 定时把上游 Mag1cFall/AIStudio2API 合入本仓库，合并成功则自动升版本、打 tag 并触发构建发版。
 # 冲突时直接放弃本次合并（不推、不打 tag、不发版），只留下运行摘要，等人工处理后再跑。
-# 之所以在同一个 workflow 里串起"合并 + 构建 + 发版"：用 GITHUB_TOKEN 推送的提交不会触发
-# on: push 的 workflow，靠打 tag 去触发发版流程是收不到事件的，必须同一次运行内调用。
+#
+# 两个刻意的设计：
+#   1. 合并、打 tag、构建必须在同一次运行内串起来 —— 用 GITHUB_TOKEN 推送的提交与 tag
+#      不会触发 on: push 的 workflow，靠打 tag 去触发发版流程是收不到事件的。
+#   2. 不拉上游 tag（--no-tags）—— 本仓库版本号用日期制，与上游的 v0.x 序列表永不重叠；
+#      若拉取上游 tag，一旦两边出现同名 tag 会报 would clobber existing tag，导致同步静默失效。
 
 on:
   schedule:
-    # 每天 UTC 18:00（北京时间 02:00）检查一次上游
-    - cron: '0 18 * * *'
+    # 每 6 小时检查一次（上游近乎每日发版），无新提交时只做一次 fetch 就退出
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +21,10 @@ permissions:
 concurrency:
   group: upstream-sync
   cancel-in-progress: false
+
+env:
+  # 保留的历史 Release 数量，超出的从旧到新删除，避免仓库被每日产物撑爆
+  KEEP_RELEASES: '10'
 
 jobs:
   sync:
@@ -40,7 +48,11 @@ jobs:
         run: |
           set -o pipefail
           git remote add upstream https://github.com/Mag1cFall/AIStudio2API.git 2>/dev/null || true
-          git fetch --tags --no-recurse-submodules upstream main
+          # --no-tags：只取上游代码，不取上游 tag，避免与本地日期 tag 命名冲突
+          if ! git fetch --no-tags --no-recurse-submodules upstream main; then
+            echo "::error::拉取上游失败，检查网络后重试"
+            exit 1
+          fi
           before=$(git rev-parse HEAD)
           if ! git merge --no-edit upstream/main; then
             conflicted=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
@@ -52,7 +64,7 @@ jobs:
               echo "冲突文件：\`${conflicted}\`"
               echo ""
               echo "处理方式：本地 \`git sync-upstream\` 合并后按 PATCHES.md 恢复补丁，"
-              echo "解完冲突推上来即可；修复前每天的定时任务都不会推任何东西。"
+              echo "解完冲突推上来即可；修复前定时任务不会推任何东西。"
             } >> "$GITHUB_STEP_SUMMARY"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -65,26 +77,25 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
           git log --oneline "$before"..HEAD | head -20 >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Push merge and bump version
+      - name: Push merge and tag
         id: tag
         if: steps.merge.outputs.changed == 'true'
         shell: bash
         run: |
           set -o pipefail
           git push origin HEAD:main
-          latest=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | head -1)
-          core="${latest#v}"
-          core="${core%%-*}"
-          major=$(echo "$core" | cut -d. -f1); major=${major:-0}
-          minor=$(echo "$core" | cut -d. -f2); minor=${minor:-0}
-          patch=$(echo "$core" | cut -d. -f3); patch=${patch:-0}
-          tag="v${major}.${minor}.$((patch + 1))"
-          git tag "$tag"
+          # 日期版本号：v<年>.<年月日>.<当日序号>，与上游的 v0.x 永不重叠，
+          # 且同一天多次发版序号递增，仍然严格大于前一天
+          day=$(date -u +%Y%m%d)
+          seq=1
+          while git rev-parse -q --verify "refs/tags/v1.${day}.${seq}" >/dev/null; do
+            seq=$((seq + 1))
+          done
+          tag="v1.${day}.${seq}"
+          git tag -a "$tag" -m "同步上游 ${day} 第 ${seq} 次"
           git push origin "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          {
-            echo "## 已合入上游并发布 $tag"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "## 已合入上游并发布 $tag" >> "$GITHUB_STEP_SUMMARY"
 
   release:
     needs: sync
@@ -94,3 +105,30 @@ jobs:
       tag: ${{ needs.sync.outputs.tag }}
     permissions:
       contents: write
+
+  prune:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Prune old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -o pipefail
+          # 只保留最近 KEEP_RELEASES 个，删除更旧的（不动 tag，历史仍可查）
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .['"${KEEP_RELEASES}"':] | .[].tagName' \
+            > /tmp/old.txt
+          if [ ! -s /tmp/old.txt ]; then
+            echo "无需清理"
+            exit 0
+          fi
+          while read -r tag; do
+            [ -z "$tag" ] && continue
+            echo "删除旧版本 $tag"
+            gh release delete "$tag" --yes --cleanup-tag=false || true
+          done < /tmp/old.txt
