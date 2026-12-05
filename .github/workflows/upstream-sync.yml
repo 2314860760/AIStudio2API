@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: upstream-sync
@@ -45,6 +46,9 @@ jobs:
       - name: Merge upstream
         id: merge
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -o pipefail
           git remote add upstream https://github.com/Mag1cFall/AIStudio2API.git 2>/dev/null || true
@@ -58,6 +62,17 @@ jobs:
             conflicted=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
             git merge --abort || true
             echo "::warning::上游合并冲突，已放弃本次合并，等待人工处理：${conflicted}"
+            # 冲突时开一个 Issue：绿灯运行没人会注意到，Issue 会发通知且能长期跟踪。
+            # 已有未关闭的就追加评论，避免每 6 小时刷屏。
+            gh label create upstream-sync --color FBCA04 --description "上游同步状态" --force >/dev/null 2>&1 || true
+            existing=$(gh issue list --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)
+            now=$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M')
+            body="定时同步上游时发生冲突，已自动放弃本次合并（未推送、未发版），自动更新会停在当前版本。冲突文件：${conflicted}。处理方式：本地执行 git sync-upstream，按 PATCHES.md 恢复补丁后推上来；下一次同步成功时本 Issue 会自动关闭。"
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --body "又一次合并冲突（${now} 北京时间）：${conflicted}" >/dev/null 2>&1 || true
+            else
+              gh issue create --title "上游合并冲突，同步已暂停" --label upstream-sync --body "$body" >/dev/null 2>&1 || true
+            fi
             {
               echo "## 上游合并冲突，本次跳过"
               echo ""
@@ -81,6 +96,9 @@ jobs:
         id: tag
         if: steps.merge.outputs.changed == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -o pipefail
           git push origin HEAD:main
@@ -96,6 +114,11 @@ jobs:
           git tag -a "$tag" -m "同步上游 ${day} 第 ${seq} 次"
           git push origin "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # 同步成功，关闭此前因冲突开着的 Issue
+          existing=$(gh issue list --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "已合入上游并发布 $tag，冲突已解决。" >/dev/null 2>&1 || true
+          fi
           echo "## 已合入上游并发布 $tag" >> "$GITHUB_STEP_SUMMARY"
 
   release:
