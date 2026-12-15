@@ -1,18 +1,17 @@
 import type { TranslationKey } from './zh-CN'
 
-// serverMessages 是服务日志、错误与状态说明的翻译表，与界面文案打包在同一个文件中
-export { default as serverMessages } from '../../../internal/i18n/messages/fr.json'
-
-// messages 是界面文案与管理接口错误码文案
 export const messages: Record<TranslationKey, string> = {
   'auth.username': 'Nom d’utilisateur',
   'auth.password': 'Mot de passe',
+  'auth.showPassword': 'Afficher',
+  'auth.hidePassword': 'Masquer',
   'auth.login': 'Se connecter',
   'auth.remember': 'Rester connecté pendant 30 jours',
   'auth.logout': 'Se déconnecter',
   'settings.adminAuth': 'Exiger une connexion à la console',
   'settings.adminPassword': 'Mot de passe de la console',
   'settings.keepPassword': 'Laisser vide pour le conserver',
+  'settings.adminPasswordRequired': 'Définissez un mot de passe pour activer la connexion',
   'settings.buildNative': 'Privilégier Build pour les requêtes sans streaming',
   'settings.nonstreamKeepalive': 'Maintenir les requêtes sans streaming',
   'settings.fakeStream': 'Streaming simulé',
@@ -36,6 +35,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.stripThoughtSignaturesHelp':
     'Retire les signatures de réflexion de l’historique de la conversation avant l’envoi en amont et envoie les appels de fonction avec skip_thought_signature_validator. La réflexion des tours précédents n’est pas transmise au modèle avec les signatures : les longues conversations consomment moins de tokens d’entrée',
   'app.offline': 'Service hors ligne',
+  'app.reconnecting': 'Connexion perdue, reconnexion',
   'app.refresh': 'Actualiser les données',
   'app.status': 'État du service',
   'app.start': 'Démarrer le service',
@@ -78,6 +78,7 @@ export const messages: Record<TranslationKey, string> = {
   'version.confirm': 'Confirmer la mise à jour',
   'version.confirmText':
     'Télécharge {version} et redémarre le service. {count} requêtes en cours seront interrompues.',
+  'version.confirmTextIdle': 'Télécharge {version} et redémarre le service.',
   'version.downloading': 'Téléchargement de la nouvelle version',
   'version.installing': 'Installation de la nouvelle version',
   'version.restarting': 'Redémarrage du service. La page se recharge une fois terminé.',
@@ -145,6 +146,8 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.exits': 'IP de sortie',
   'accounts.exitsTotal': '{count} au total',
   'accounts.exitsShared': '{count} partagées',
+  'accounts.exitsSharedHelp':
+    'Plusieurs comptes utilisent la même IP de sortie. Pour les séparer, définissez un proxy propre à chaque compte.',
   'accounts.exitsFailed': '{count} en échec',
   'accounts.exitsSingle': '1 compte chacune',
   'accounts.exitsExpand': 'Tout afficher ({count})',
@@ -232,6 +235,21 @@ export const messages: Record<TranslationKey, string> = {
   'accounts.selectedCount': '{count} sélectionnés',
   'accounts.totalCount': '{count} comptes',
   'accounts.totalCountOne': '1 compte',
+  'accounts.sort': 'Trier',
+  'accounts.sortName': 'Nom',
+  'accounts.sortAdded': 'Ajout',
+  'accounts.sortState': 'Statut',
+  'accounts.sortTier': 'Forfait',
+  'accounts.sortClickAgain': 'Cliquer à nouveau : {direction}',
+  'accounts.sortNameAsc': 'A → Z',
+  'accounts.sortNameDesc': 'Z → A',
+  'accounts.sortAddedAsc': 'Plus anciens en premier',
+  'accounts.sortAddedDesc': 'Plus récents en premier',
+  'accounts.sortStateAsc': 'Action requise en premier',
+  'accounts.sortStateDesc': 'Prêts en premier',
+  'accounts.sortTierAsc': 'Ultra en premier',
+  'accounts.sortTierDesc': 'Free en premier',
+  'accounts.addedDate': 'Ajouté le {date}',
   'accounts.bulk': 'Actions groupées',
   'accounts.bulkEnabled': '{count} comptes activés, {failed} en échec',
   'accounts.bulkDisabled': '{count} comptes désactivés, {failed} en échec',
@@ -326,6 +344,12 @@ export const messages: Record<TranslationKey, string> = {
   'logs.reply': 'Réponse',
   'logs.outputTotal': 'Total',
   'logs.averageSpeed': 'Vitesse moy.',
+  'logs.speedWarn.buffered':
+    'Le serveur amont a généré la majeure partie de la sortie avant de la renvoyer en bloc ; calculé sur la durée totale de la requête, donc inférieur à la vitesse réelle',
+  'logs.speedWarn.stalled':
+    'Une longue pause s’est produite en cours de flux après le premier jeton ; inclut le temps de pause, donc inférieur à la vitesse réelle',
+  'logs.speedNote.whole_request':
+    'Calculé sur toute la durée de l’envoi vers l’amont jusqu’au dernier bloc, temps de traitement avant le premier jeton inclus, donc inférieur à la vitesse réelle',
   'logs.firstToken': '1er jeton',
   'logs.firstTokenShort': '1er jeton',
   'logs.details': 'Détails',
@@ -578,12 +602,27 @@ export const messages: Record<TranslationKey, string> = {
   'settings.waaBackendSpiderMonkey': 'SpiderMonkey',
   'settings.waaBackendHelp':
     'WAA est le programme de vérification qu’AI Studio exécute avant chaque génération. SpiderMonkey l’exécute dans le processus du service, sans Camoufox, avec environ 150 Mo de mémoire par compte ; Camoufox l’exécute dans une page AI Studio ouverte en arrière-plan pour chaque compte, utilise environ 0,5 Go par compte et se télécharge à la première utilisation. La connexion des comptes passe toujours par un navigateur',
+  'settings.section.advanced': 'Avancé',
+  'settings.camoufoxOnlyHint':
+    'Disponible lorsque le moteur WAA est réglé sur Camoufox dans « Exécution et canaux »',
+  'settings.camoufoxHeaded': 'Fenêtre de navigateur visible',
+  'settings.camoufoxHeadedHelp':
+    'Activé, chaque compte utilisé ouvre sa propre fenêtre de navigateur pour suivre en direct les pages AI Studio et les conversations afin de diagnostiquer les problèmes ; fermer une fenêtre interrompt la requête en cours de ce compte. Tant que cette option est activée, le service utilise le presse-papiers système pour coller les prompts, ce qui peut écraser le contenu que vous copiez ; réduire une fenêtre amène le navigateur à ralentir la page, ce qui rallonge les requêtes de quelques secondes. Désactivé, les navigateurs tournent en mode headless en arrière-plan',
+  'settings.camoufoxHeadedNoDisplay':
+    'Cet appareil n’a pas d’affichage graphique (par exemple Linux sans bureau ou Docker) ; les navigateurs continuent de tourner en mode headless',
+  'settings.camoufoxBrowserMode': 'Instances de navigateur',
+  'settings.camoufoxBrowserModeHelp':
+    '« Un par compte » (par défaut) ouvre un navigateur distinct pour chaque compte. « Un navigateur partagé » exécute les comptes isolés les uns des autres dans un même navigateur : à partir de 3 comptes, le démarrage est plus rapide et la mémoire utilisée plus faible, mais lorsque plusieurs requêtes s’exécutent en même temps, les réponses sont plus lentes qu’avec « Un par compte ». Avec 1 ou 2 comptes, « Un par compte » est plus léger',
+  'settings.camoufoxBrowserModeIsolated': 'Un par compte',
+  'settings.camoufoxBrowserModeShared': 'Un navigateur partagé',
+  'settings.camoufoxBrowserModeHeadedNote':
+    'En mode headed, chaque compte utilise son propre navigateur ; ce réglage est sans effet',
   'settings.helpFor': 'À propos de {label}',
   'settings.section.runtime': 'Exécution et canaux',
   'settings.section.models': 'Modèles et protocoles',
   'settings.workerCapacity': 'Capacité des Workers',
   'settings.workerCapacityHelp':
-    'Les extrémités du curseur fixent les Workers préchargés et la limite de pointe : les Workers préchargés sont les comptes chargés au démarrage, la limite de pointe est le nombre maximal de Workers simultanés. La simultanéité de démarrage Camoufox indique combien de Workers démarrent à froid ensemble ; la simultanéité par compte, combien de requêtes un compte exécute à la fois',
+    'Les extrémités du curseur fixent les Workers préchargés et la limite de pointe : les Workers préchargés sont les comptes chargés au démarrage et maintenus actifs (0 désactive le préchargement : les comptes démarrent à la demande lors des requêtes puis se ferment après inactivité), la limite de pointe est le nombre maximal de Workers simultanés. La simultanéité de démarrage Camoufox indique combien de Workers démarrent à froid ensemble ; la simultanéité par compte, combien de requêtes un compte exécute à la fois',
   'settings.capacitySummary': "Jusqu'à {requests} requêtes simultanées sur {accounts} comptes",
   'settings.capacitySummaryOne': "Jusqu'à {requests} requêtes simultanées sur 1 compte",
   'settings.accountOrderDrag': 'Faire glisser {account} pour réordonner',
@@ -879,6 +918,7 @@ export const messages: Record<TranslationKey, string> = {
   'pg.openPrompt': 'Ouvrir {title}',
   'pg.historyNoMatch': 'Aucun prompt ne correspond à votre recherche',
   'pg.historyEmpty': 'Vous n’avez encore aucun prompt.',
+  'pg.historyLoadFailed': 'Impossible de charger les prompts',
   'pg.historyLoading': 'Chargement de vos conversations.',
   'pg.historyLoadingMore': 'Chargement…',
   'pg.historyPreviousPage': 'Page précédente',
@@ -2221,6 +2261,7 @@ export const messages: Record<TranslationKey, string> = {
   'settings.unsavedCountOne': '{count} modification non enregistrée',
   'settings.leaveUnsaved':
     'Des paramètres ne sont pas enregistrés. Quitter et abandonner les modifications ?',
+  'settings.leaveConfirm': 'Abandonner et quitter',
   'settings.discard': 'Annuler les modifications',
   'settings.autoStart': 'Démarrer automatiquement le service de génération',
   'settings.autoStartHelp':
@@ -2247,13 +2288,17 @@ export const messages: Record<TranslationKey, string> = {
   'settings.selectionClear': 'Effacer la sélection',
   'settings.buildChatModels': 'Modèles de chat Build',
   'settings.buildChatModelsHelp':
-    "Propose dans l'API une variante -build de chaque modèle sélectionnable dans le panneau de chat Build. L'assistant de code Build répond avec sa propre invite système, et l'usage est décompté du quota de chat Build. Des comptes ayant utilisé des modèles -build ont déjà été restreints en masse par Google sur AI Studio",
+    "Propose dans l'API une variante -build de chaque modèle sélectionnable dans le panneau de chat Build. L'assistant de code Build répond avec sa propre invite système, et l'usage est décompté du quota de chat Build",
   'settings.buildChatProtocol': 'Protocole de chat Build',
   'settings.buildChatProtocolHelp':
     "Automatique suit ce que fait le site officiel pour le compte. Si le site officiel est passé entièrement au nouveau protocole alors que le service utilise encore l'ancien, choisissez le nouveau protocole",
   'settings.buildChatProtocolAuto': 'Automatique (comme le site officiel)',
   'settings.buildChatProtocolAgency': 'Nouveau protocole',
   'settings.buildChatProtocolLegacy': 'Ancien protocole',
+  'settings.buildChatAccounts': 'Comptes réservés au chat Build',
+  'settings.buildChatAccountsHelp':
+    'Les comptes sélectionnés ne répondent qu’aux modèles -build, et les autres modèles ne les utilisent plus. Les comptes qui utilisent des modèles -build risquent d’être restreints par Google ; cela les sépare des comptes utilisés au quotidien',
+  'settings.buildChatAccountsNone': 'Aucune séparation, tous les comptes sont partagés',
   'settings.generateContentAccounts': "Ancien mode d'envoi pour les comptes migrés",
   'settings.generateContentAccountsHelp':
     "Google fait répondre Gemini 4 et d'autres modèles de certains comptes en tâche d'arrière-plan ; ce service envoie comme AI Studio. Les comptes sélectionnés envoient les requêtes de ces modèles comme avant la migration ; les comptes pas encore migrés peuvent être sélectionnés à l'avance",
@@ -2322,7 +2367,7 @@ export const messages: Record<TranslationKey, string> = {
     'Pour référence, p95 du premier jeton de {model} sur les dernières 24 h : {seconds} s',
   'settings.firstEventHedgeModels': 'Modèles avec requête de secours',
   'settings.firstEventHedgeModelsHelp':
-    'Une requête de secours compte pour une requête même annulée. Seul gemini-4-argon sur les comptes Ultra est limité en jetons ; les autres modèles sont limités en requêtes et déconseillés',
+    'Une requête de secours compte pour une requête même annulée, ce qui épuise le quota plus vite',
   'settings.environmentLocked': 'Défini par la variable d’environnement {key} ; non modifiable ici',
   'settings.proxyHelp':
     'Proxy HTTP, HTTPS ou SOCKS5. Plusieurs séparés par des virgules forment un pool ; vide utilise le proxy système',
@@ -2600,6 +2645,7 @@ export const messages: Record<TranslationKey, string> = {
     'Liste les modèles avec la clé actuelle, puis envoie la plus courte requête de chat au modèle choisi',
   'access.testModel': 'Modèle de test',
   'access.testRun': 'Envoyer la requête de test',
+  'access.testNeedService': 'Démarrez d’abord le service',
   'access.testModels': '{count} modèles renvoyés',
   'access.testReply': 'Réponse du modèle : {text}',
   'access.testEmptyReply': 'Requête réussie ; le modèle n’a renvoyé aucun texte',
@@ -2619,6 +2665,8 @@ export const messages: Record<TranslationKey, string> = {
   'access.importMagpie': 'Importer dans Magpie',
   'access.importHelp':
     'L’application doit être installée sur cet ordinateur ; confirmez l’import dans l’application',
+  'access.or': 'ou',
+  'access.orManual': 'Ou configurez-le manuellement',
   'access.dockerNote':
     'Dans Docker, {name} ne peut pas joindre l’adresse de bouclage de cet ordinateur : remplacez l’hôte de l’URL par host.docker.internal et passez l’hôte de l’adresse d’écoute à 0.0.0.0 dans les paramètres',
   'access.client.claude':
@@ -2651,35 +2699,54 @@ export const messages: Record<TranslationKey, string> = {
   'access.step.envRun':
     'Définissez les variables d’environnement dans un terminal et lancez {name}',
   'access.step.settingsFile':
-    'Ou ajoutez le contenu suivant au fichier de paramètres, puis lancez directement {name}',
+    'Ajoutez le contenu suivant au fichier de paramètres, puis lancez directement {name}',
   'access.step.configFile': 'Ajoutez le contenu suivant au fichier de configuration de {name}',
   'access.step.keyRun': 'Définissez la variable de la clé dans un terminal et lancez {name}',
   'access.step.ompSearch': 'Confiez le rôle de recherche web au fournisseur Gemini dans config.yml',
-  'access.step.patchFile': 'Enregistrez le contenu suivant comme fichier de correctif',
-  'access.step.magpieImport': 'Ou importez-le depuis un terminal',
+  'access.step.patchFile': 'Enregistrez le contenu suivant comme fichier de correctif global',
+  'access.step.magpieImport': 'Exécutez la commande suivante dans un terminal pour importer',
   'access.step.magpieManual':
-    "Pour l'ajouter à la main, ouvrez Providers dans {name}, choisissez Add provider, puis Custom provider, et renseignez ces champs",
+    'Dans {name}, ouvrez « Providers → Add provider → Custom provider » et renseignez les champs ci-dessous (les trois derniers protocoles se trouvent sous « More endpoints »)',
   'access.step.cherry':
-    'Dans « Paramètres → Services de modèles », ajoutez un fournisseur avec les champs ci-dessous, puis ajoutez les modèles voulus depuis sa liste',
+    'Dans « Paramètres → Services de modèles », cliquez sur « Ajouter un fournisseur personnalisé », remplissez les champs sous « Paramètres du point de terminaison » (Réponses OpenAI et Google Gemini sont sous « Plus d’options »), enregistrez puis ajoutez les modèles voulus',
   'access.step.sillytavern':
     'Dans le panneau « Connexions API », choisissez ou remplissez les champs ci-dessous, puis cliquez sur « Connection »',
+  'access.step.sillytavernGemini':
+    'Dans le panneau « Connexions API », effectuez les choix ci-dessous, dépliez « Reverse Proxy » pour saisir l’URL et le mot de passe, puis cliquez sur « Connection » et confirmez la boîte de dialogue',
+  'access.step.sillytavernModel': 'Une fois connecté, choisissez le modèle ci-dessous',
   'access.step.openWebui':
-    'Dans « Panneau d’administration → Réglages → Connexions », ajoutez une connexion sous OpenAI API avec les champs ci-dessous',
+    'Dans « Panneau d’administration → Paramètres → Connexions », cliquez sur « + », choisissez le type de connexion « Compatible OpenAI » correspondant et remplissez les champs ci-dessous',
   'access.step.dockerEnv':
     'Pour un déploiement Docker, vous pouvez aussi utiliser des variables d’environnement',
   'access.step.lobechat':
-    'Dans « Paramètres → Fournisseur d’IA », ouvrez le fournisseur ci-dessous, remplissez les champs et activez-le',
+    'Dans « Paramètres → Fournisseur d’IA », ouvrez le fournisseur ci-dessous, remplissez les champs et activez-le',
   'access.step.newApi':
-    'Dans « Canaux », cliquez sur « Créer un canal », choisissez le fournisseur et remplissez les champs ci-dessous',
-  'access.field.cherryType': 'Type de fournisseur',
+    'Dans « Canaux », cliquez sur « Créer un canal », choisissez le fournisseur et remplissez les champs ci-dessous (vous pouvez cliquer sur « Récupérer depuis l’amont » pour les modèles ; sur une instance neuve, les modèles sans tarif échouent tant que « Mode d’utilisation personnelle » n’est pas activé ou qu’un tarif n’est pas défini)',
+  'access.field.magpieName': 'Name',
+  'access.field.magpieOpenAI': 'Base URL (OpenAI compatible)',
+  'access.field.magpieAnthropic': 'Anthropic compatible',
+  'access.field.magpieGemini': 'Gemini compatible',
+  'access.field.magpieKey': 'API key',
+  'access.field.cherryName': 'Nom du fournisseur',
+  'access.field.cherryEndpoint': 'Paramètres du point de terminaison',
+  'access.field.cherryEndpointChat': 'OpenAI',
+  'access.field.cherryEndpointResponses': 'Réponses OpenAI',
+  'access.field.cherryEndpointAnthropic': 'Messages Anthropic',
+  'access.field.cherryEndpointGemini': 'Google Gemini',
   'access.field.cherryKey': 'Clé API',
   'access.field.cherryHost': 'Adresse API',
+  'access.field.cherryAnthropicHost': 'Adresse API Anthropic',
   'access.field.stChat': 'Complétion de chat',
   'access.field.stSource': 'Source de complétion de chat',
+  'access.field.stCustom': 'Personnalisé (OpenAI-compatible)',
+  'access.field.stCustomUrl': 'Point de terminaison personnalisé (URL de base)',
+  'access.field.stCustomKey': 'Clé API personnalisée',
+  'access.field.stCustomModel': 'Saisir un ID de modèle',
   'access.field.stUrl': 'URL du serveur proxy',
   'access.field.stPassword': 'Mot de passe proxy',
   'access.field.stModel': 'Modèle',
-  'access.field.webuiKey': 'Clé',
+  'access.field.webuiKey': 'Clé API',
+  'access.field.lobeProvider': 'Fournisseur d’IA',
   'access.field.lobeKey': 'Clé API',
   'access.field.lobeUrl': 'URL du proxy API',
   'access.field.lobeResponses': 'Utiliser la spécification Responses API',
@@ -2698,6 +2765,9 @@ export const messages: Record<TranslationKey, string> = {
     'Générez des images à partir d’un texte avec un modèle d’image, ou modifiez des images',
   'access.cap.speech': 'Synthèse vocale',
   'access.cap.speechHelp': 'Transformez du texte en parole avec la voix choisie',
+  'access.cap.voice': 'Voix personnalisées',
+  'access.cap.voiceHelp':
+    'Créez une voix à partir d’une description ou d’un court enregistrement, puis utilisez son ID en synthèse vocale',
   'access.cap.transcription': 'Transcription',
   'access.cap.transcriptionHelp': 'Transformez de l’audio en texte, ou traduisez-le en anglais',
   'access.cap.music': 'Musique',
@@ -2720,6 +2790,7 @@ export const messages: Record<TranslationKey, string> = {
   'access.protocol': 'Protocole',
   'access.language': 'Langage',
   'access.noModels': 'Aucun modèle du catalogue en direct ne prend en charge cette capacité',
+  'access.startForModels': 'Démarrez le service pour charger la liste des modèles',
   'access.copyValue': 'Copier {name}',
   'access.endpoint.health': 'Contrôle de santé qui renvoie {"status":"ok"} ; aucune clé requise',
   'access.endpoint.models': 'Liste des modèles et détails d’un modèle aux formats OpenAI et Gemini',
@@ -2729,7 +2800,7 @@ export const messages: Record<TranslationKey, string> = {
     'OpenAI Responses, avec comptage des tokens, compactage et lecture, suppression ou annulation des réponses stockées',
   'access.endpoint.anthropic': 'Anthropic Messages et comptage des tokens',
   'access.endpoint.gemini':
-    'Génération Gemini, génération en streaming, comptage des tokens et cache de contexte ; les chemins au format Gemini, hors Decisions, fonctionnent aussi sous /v1',
+    'Génération Gemini, génération en streaming, comptage des tokens et cache de contexte ; les chemins au format Gemini, hors Decisions et Voices, fonctionnent aussi sous /v1',
   'access.endpoint.interactions':
     'Gemini Interactions : création, lecture, suppression et annulation ; les mêmes chemins fonctionnent aussi sous /v1',
   'access.endpoint.decisions':
@@ -2738,6 +2809,8 @@ export const messages: Record<TranslationKey, string> = {
   'access.endpoint.images':
     'Génération et modification d’images OpenAI, et predict de Gemini Imagen',
   'access.endpoint.audio': 'Synthèse vocale, transcription et traduction',
+  'access.endpoint.voices':
+    'Gemini Voices : créer, lister, obtenir et supprimer des voix personnalisées, et améliorer une description de voix',
   'access.endpoint.videos':
     'Tâches de génération vidéo, état et téléchargement aux formats OpenAI et Gemini',
   'access.endpoint.files':
@@ -2793,6 +2866,11 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.speech': 'Convertir du texte en voix',
   'access.ep.transcription': 'Transcrire un audio en texte',
   'access.ep.translation': 'Traduire un audio en texte anglais',
+  'access.ep.voiceCreate': 'Créer une voix à partir d’une description ou d’un enregistrement',
+  'access.ep.voiceList': 'Lister les voix personnalisées et prédéfinies',
+  'access.ep.voiceGet': 'Obtenir une voix avec son extrait audio',
+  'access.ep.voiceDelete': 'Supprimer une voix personnalisée',
+  'access.ep.voiceImprove': 'Réécrire une description de voix plus précisément',
   'access.ep.videoCreate': 'Lancer une génération de vidéo',
   'access.ep.videoList': 'Lister les vidéos',
   'access.ep.videoGet': 'Obtenir l’état d’une vidéo',
@@ -2807,5 +2885,7 @@ export const messages: Record<TranslationKey, string> = {
   'access.ep.fileDelete': 'Supprimer un fichier',
   'access.ep.media': 'Récupérer une image ou un audio généré dans une réponse',
   'access.ep.live': 'Ouvrir une session WebSocket Live',
+  'access.ep.liveStandard':
+    'Ouvrir le WebSocket Live standard de l’API Gemini utilisé par les SDK officiels',
   'access.ep.robotics': 'Ouvrir un flux WebSocket Gemini Robotics',
 }

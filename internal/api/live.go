@@ -57,10 +57,15 @@ type bidiClientSetup struct {
 	Transcription     *aistudio.BidiTranscriptionConfig `json:"transcription,omitempty"`
 	SystemInstruction string                            `json:"system_instruction,omitempty"`
 	Voice             string                            `json:"voice,omitempty"`
+	LanguageCode      string                            `json:"language_code,omitempty"`
 	MediaResolution   string                            `json:"media_resolution,omitempty"`
 	ThinkingLevel     string                            `json:"thinking_level,omitempty"`
-	ContextWindow     *aistudio.BidiContextWindow       `json:"context_window_compression,omitempty"`
-	GoogleSearch      bool                              `json:"google_search,omitempty"`
+	ContextWindow                     *aistudio.BidiContextWindow              `json:"context_window_compression,omitempty"`
+	AutomaticActivityDetection        *aistudio.BidiAutomaticActivityDetection `json:"automatic_activity_detection,omitempty"`
+	ActivityHandling                  string                                   `json:"activity_handling,omitempty"`
+	InterimTranscriptTimestampEnabled bool                                     `json:"interim_transcript_timestamp_enabled,omitempty"`
+	SessionResumption                 bool                                     `json:"session_resumption,omitempty"`
+	GoogleSearch                      bool                                     `json:"google_search,omitempty"`
 	ProactiveAudio    bool                              `json:"proactive_audio,omitempty"`
 	ProactiveVideo    bool                              `json:"proactive_video,omitempty"`
 	AffectiveDialog   bool                              `json:"enable_affective_dialog,omitempty"`
@@ -74,11 +79,13 @@ type bidiServerMessage struct {
 	Text          string                      `json:"text,omitempty"`
 	MIMEType      string                      `json:"mime_type,omitempty"`
 	Data          []byte                      `json:"data,omitempty"`
+	Grounding     *aistudio.GroundingMetadata `json:"grounding,omitempty"`
 	Transcription *aistudio.BidiTranscription `json:"transcription,omitempty"`
 	ToolCall      *aistudio.FunctionCall      `json:"tool_call,omitempty"`
 	ToolCallIDs   []string                    `json:"tool_call_ids,omitempty"`
 	SessionToken  string                      `json:"session_token,omitempty"`
 	Resumable     bool                        `json:"resumable,omitempty"`
+	TimeLeft      string                      `json:"time_left,omitempty"`
 	Raw           json.RawMessage             `json:"raw,omitempty"`
 	Error         string                      `json:"error,omitempty"`
 	Code          string                      `json:"code,omitempty"`
@@ -116,6 +123,8 @@ func (s *server) handleRoboticsStream(w http.ResponseWriter, r *http.Request) {
 	s.serveBidi(w, r, aistudio.BidiModeRobotics)
 }
 
+// serveBidi 升级并驱动一条双向会话：readBidiClientMessages 独占读连接，writeBidiEvents 独占写消息
+// 读协程遇超限帧走并发安全的 WriteControl 关闭；主协程等写协程结束后统一取消上下文、关闭连接并回收其余协程
 func (s *server) serveBidi(w http.ResponseWriter, r *http.Request, mode aistudio.BidiMode) {
 	service, ok := s.service.(aistudio.BidiService)
 	if !ok {
@@ -216,12 +225,15 @@ func bidiRequestFromSetup(
 	if err != nil {
 		return aistudio.BidiRequest{}, nil, err
 	}
-	output, err := bidiModalitySet(setup.OutputModalities)
-	if err != nil {
-		return aistudio.BidiRequest{}, nil, err
+	var output map[string]bool
+	if mode == aistudio.BidiModeRobotics || len(setup.OutputModalities) > 0 {
+		if output, err = bidiModalitySet(setup.OutputModalities); err != nil {
+			return aistudio.BidiRequest{}, nil, err
+		}
 	}
 	request := aistudio.BidiRequest{
 		Model: model, Mode: mode, Tools: setup.Tools, SessionToken: strings.TrimSpace(setup.SessionToken),
+		SessionResumption: setup.SessionResumption,
 	}
 	switch mode {
 	case aistudio.BidiModeLive:
@@ -230,20 +242,32 @@ func bidiRequestFromSetup(
 				return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: live input modality %q 不可用", aistudio.ErrInvalidArgument, modality)
 			}
 		}
-		if len(output) != 1 || !output["audio"] && !output["text"] {
-			return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: live output_modalities 必须是 [audio] 或 [text]", aistudio.ErrInvalidArgument)
-		}
-		request.OutputModality = "audio"
-		if output["text"] {
-			request.OutputModality = "text"
+		if len(output) > 0 {
+			if len(output) != 1 || !output["audio"] && !output["text"] {
+				return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: live output_modalities 必须是 [audio] 或 [text]", aistudio.ErrInvalidArgument)
+			}
+			request.OutputModality = "audio"
+			if output["text"] {
+				request.OutputModality = "text"
+			}
 		}
 		request.Translation = setup.Translation
 		request.Transcription = setup.Transcription
 		request.SystemInstruction = setup.SystemInstruction
 		request.Voice = strings.TrimSpace(setup.Voice)
+		request.LanguageCode = strings.TrimSpace(setup.LanguageCode)
 		request.MediaResolution = strings.ToLower(strings.TrimSpace(setup.MediaResolution))
 		request.ThinkingLevel = strings.ToLower(strings.TrimSpace(setup.ThinkingLevel))
 		request.ContextWindow = setup.ContextWindow
+		request.AutomaticActivityDetection = setup.AutomaticActivityDetection
+		request.InterimTranscriptTimestampEnabled = setup.InterimTranscriptTimestampEnabled
+		if setup.ActivityHandling != "" {
+			handling, ok := bidiActivityHandlings[strings.ToLower(strings.TrimSpace(setup.ActivityHandling))]
+			if !ok {
+				return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: activity_handling 必须是 start_of_activity_interrupts 或 no_interruption", aistudio.ErrInvalidArgument)
+			}
+			request.ActivityHandling = handling
+		}
 		request.GoogleSearch = setup.GoogleSearch
 		request.ProactiveAudio = setup.ProactiveAudio
 		request.ProactiveVideo = setup.ProactiveVideo
@@ -268,6 +292,9 @@ func bidiRequestFromSetup(
 		if setup.Translation != nil || setup.Transcription != nil {
 			return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: robotics 不支持 translation 或 transcription", aistudio.ErrInvalidArgument)
 		}
+		if strings.TrimSpace(setup.LanguageCode) != "" {
+			return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: 模型 %s 不支持 %s", aistudio.ErrInvalidArgument, model, "language_code")
+		}
 		if setup.SystemInstruction != "" || setup.Voice != "" || setup.MediaResolution != "" || setup.ThinkingLevel != "" || setup.ContextWindow != nil || setup.GoogleSearch ||
 			setup.ProactiveAudio || setup.ProactiveVideo || setup.AffectiveDialog || setup.TurnCoverage != "" {
 			return aistudio.BidiRequest{}, nil, fmt.Errorf("%w: robotics 不支持 system_instruction、voice、media_resolution、thinking_level、context_window_compression、google_search、proactive_audio、proactive_video、enable_affective_dialog 与 turn_coverage", aistudio.ErrInvalidArgument)
@@ -282,6 +309,9 @@ func bidiRequestFromSetup(
 
 // bidiTurnCoverages 是 turn_coverage 取值与上游 RealtimeInputConfig.turn_coverage 枚举值
 var bidiTurnCoverages = map[string]int64{"only_activity": 1, "all_input": 2, "audio_activity_and_all_video": 3}
+
+// bidiActivityHandlings 是 activity_handling 取值与上游 RealtimeInputConfig.activity_handling 枚举值
+var bidiActivityHandlings = map[string]int64{"start_of_activity_interrupts": 1, "no_interruption": 2}
 
 func bidiModalitySet(values []string) (map[string]bool, error) {
 	if len(values) == 0 {
@@ -376,11 +406,19 @@ func sendBidiClientMessages(
 			case "audio":
 				if !inputModalities["audio"] {
 					err = fmt.Errorf("%w: audio 未在 setup input_modalities 中声明", aistudio.ErrInvalidArgument)
-				} else if message.MIMEType == "" {
-					message.MIMEType = "audio/pcm"
-				}
-				if err == nil {
-					err = session.SendMedia(ctx, message.MIMEType, message.Data)
+				} else {
+					mimeType := strings.TrimSpace(message.MIMEType)
+					if mimeType == "" {
+						mimeType = "audio/pcm"
+					}
+					data := message.Data
+					if len(data) > 0 && strings.HasPrefix(strings.ToLower(mimeType), "audio/pcm") {
+						data, err = normalizeLiveAudioPCM(mimeType, data)
+						mimeType = "audio/pcm"
+					}
+					if err == nil {
+						err = session.SendMedia(ctx, mimeType, data)
+					}
 				}
 			case "image":
 				if !inputModalities["image"] {
@@ -397,6 +435,10 @@ func sendBidiClientMessages(
 				} else {
 					err = session.SendMediaEnd(ctx)
 				}
+			case "activity_start":
+				err = session.SendActivityStart(ctx)
+			case "activity_end":
+				err = session.SendActivityEnd(ctx)
 			case "tool_response":
 				if !toolsEnabled {
 					err = fmt.Errorf("%w: tool_response 的 setup 未声明 tools", aistudio.ErrInvalidArgument)
@@ -529,10 +571,10 @@ func waitBidiRoutine(done <-chan struct{}) {
 
 func mapBidiServerEvent(event aistudio.BidiEvent) bidiServerMessage {
 	message := bidiServerMessage{
-		Type: string(event.Kind), Text: event.Text, Transcription: event.Transcription,
+		Type: string(event.Kind), Text: event.Text, Grounding: event.Grounding, Transcription: event.Transcription,
 		ToolCall: event.ToolCall, SessionToken: event.SessionToken, Resumable: event.Resumable,
-		ToolCallIDs: event.ToolCallIDs,
-		Raw:         event.Raw,
+		ToolCallIDs: event.ToolCallIDs, TimeLeft: event.TimeLeft,
+		Raw: event.Raw,
 	}
 	if event.Media != nil {
 		message.MIMEType = event.Media.MIME

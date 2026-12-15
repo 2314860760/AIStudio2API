@@ -33,9 +33,9 @@ function parse(value: string): [string, string][] {
     })
 }
 
-// serialize 只写回左右都已填写的行
 function serialize(rows: [string, string][]): string {
   return rows
+    .map(([left, right]) => [left.trim(), right.trim()] as const)
     .filter(([left, right]) => left !== '' && right !== '')
     .map(([left, right]) => `${left}:${right}`)
     .join(',')
@@ -56,13 +56,11 @@ function withCurrent(options: Option[], value: string): Option[] {
     : [{ value, label: value }, ...options]
 }
 
-// update 修改一行的左值或右值并写回
 function update(index: number, side: 0 | 1, value: string): void {
   rows.value[index]![side] = value
   emit('change', serialize(rows.value))
 }
 
-// remove 删除一行并写回
 function remove(index: number): void {
   rows.value.splice(index, 1)
   emit('change', serialize(rows.value))
@@ -96,7 +94,8 @@ function remove(index: number): void {
         :aria-label="leftPlaceholder"
         autocomplete="off"
         spellcheck="false"
-        @change="update(index, 0, ($event.target as HTMLInputElement).value.trim())"
+        @input="update(index, 0, ($event.target as HTMLInputElement).value)"
+        @blur="update(index, 0, ($event.target as HTMLInputElement).value.trim())"
       />
     </template>
     <template #right="{ row, index }">

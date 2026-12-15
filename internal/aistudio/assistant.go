@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,8 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -91,7 +91,8 @@ const (
 	assistantHistoryRule = "The conversation before the first user message of this chat is transcribed at the end of %s between <conversation_history> and </conversation_history>: user turns between <user_turn> and </user_turn>, and your own earlier replies, including your function_calls blocks, between <assistant_turn> and </assistant_turn>. Attachments in it are numbered like [attachment 1] and are attached in the same order %sat the start of the first user message of this chat. Continue the conversation from the latest message and never write these tags yourself."
 	// assistantInstructionLimit 是上游不截断的自定义指令字节数，超过时上游截到 24KB 并加截断标记
 	assistantInstructionLimit = 24000
-	// assistantTurnTokenLimit 是最后一组直接留在 field 1 提交的本地 Token 数上限，超过时续接原 trajectory 写成最新消息文件、查不到 trajectory 时与之前的对话一起转录
+	// assistantTurnTokenLimit 是最后一组直接留在 field 1 提交的本地 Token 数上限
+	// 超限时续接原 trajectory 写成最新消息文件，无 trajectory 时与前序对话一并转录
 	assistantTurnTokenLimit = 24576
 	// assistantLatestPrompt 是对话全部转录时提交的用户轮，%s 为转录所在的位置
 	assistantLatestPrompt = "Continue the conversation from the last turn of the conversation history at the end of %s."
@@ -119,7 +120,8 @@ var assistantWorkspaceTools = []string{
 	"ask_question", "show_aistudio_ui", "set_up_firebase", "deploy_firebase", "rpc_action", "generate_image", "set_up_oauth", "remove_oauth", "search_web",
 }
 
-// assistantCallFences 是扣下解码的代码块语言标记：function_calls 与 function_results 为调用与结果转录，其余标记只在调用的函数均已声明时解码为调用
+// assistantCallFences 是扣下解码的代码块语言标记：
+// function_calls 与 function_results 分别用于调用与结果转录，其余标记仅在调用函数均已声明时解码为调用
 var assistantCallFences = map[string]bool{"function_calls": true, "function_results": true, "function_call": true, "tool_calls": true, "tool_call": true, "tool_code": true}
 
 // assistantCall 是 function_calls 代码块中的一次调用
@@ -128,10 +130,11 @@ type assistantCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// assistantResult 是 function_results 代码块中的一个结果
+// assistantResult 是 function_results 代码块中的一个结果；多调用批次仅返回部分结果时附带对应调用参数以消除位置错配
 type assistantResult struct {
-	Name     string          `json:"name"`
-	Response json.RawMessage `json:"response"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Response  json.RawMessage `json:"response"`
 }
 
 // AssistantUploader 以账户身份上传写代码助手附件并返回上传路径
@@ -172,7 +175,7 @@ func assistantModelEntry(base modelEntry) modelEntry {
 		model.DefaultThinkingLevel = buildThinkingLevels[closestSupportedThinkingLevel(assistantDefaultThinkingLevel, levels)]
 	}
 	return modelEntry{model: model, defaults: GenerationDefaults{
-		MaxOutputTokens: base.defaults.MaxOutputTokens, Thinking: true, ThinkingLevel: true,
+		MaxOutputTokens: base.defaults.MaxOutputTokens, MaxOutputTokensSupported: base.defaults.MaxOutputTokensSupported, Thinking: true, ThinkingLevel: true,
 		DefaultThinkingLevel: assistantDefaultThinkingLevel, ThinkingLevels: levels,
 	}}
 }
@@ -201,9 +204,9 @@ func assistantThinkingLevel(config GenerationConfig, defaults GenerationDefaults
 }
 
 // assistantTarget 是写代码助手提交到的应用、trajectory、游标与协议模式：
-// newApplet 为真时是新建应用的首轮对话（agency 使用 CreateApplet field 4，无游标）；
-// fresh 为真时在已有应用中开启新 trajectory（agency 生成新客户端 UUIDv4 写入 field 2 且无游标，legacy 置 field 22 为 true）；
-// 否则续接 trajectory（agency 携带 trajectory、cursor 与 interactionID，legacy 携带 trajectory）
+//   - newApplet 为 true：新建应用首轮（agency 使用 CreateApplet field 4，无游标）
+//   - fresh 为 true：已有应用新开 trajectory（agency 写新 UUIDv4 至 field 2 无游标，legacy 置 field 23 为 1）
+//   - 否则续接 trajectory（agency 携带 trajectory、cursor 与 interactionID，legacy 携带 trajectory）
 type assistantTarget struct {
 	applet        string
 	trajectory    string
@@ -214,7 +217,6 @@ type assistantTarget struct {
 	agency        bool
 }
 
-// created 表示提交到新应用的第一段对话
 func (target assistantTarget) created() bool {
 	return target.newApplet
 }
@@ -227,8 +229,9 @@ func (c *Client) SetBuildChatProtocol(mode string) {
 	c.assistants.setProtocol(mode)
 }
 
-// resolveAssistantProtocol 按 BUILD_CHAT_PROTOCOL 与账户页面启动数据中的标志 45831005 决定本轮是否采用 agency 协议：设置为 auto 时标志为 true 用 agency，false 或缺失用 legacy
-// 账户的协议或依据变化时写一条服务日志，auto 下标志缺失时为告警；auto 下页面启动数据读取失败且账户还没有读到过标志时返回该错误
+// resolveAssistantProtocol 按 docs/build.md「协议选择（`BUILD_CHAT_PROTOCOL`）」决定本轮是否用 agency
+// auto 下依据页面标志 45831005（true 用 agency，false 或缺失用 legacy）；协议或依据变化时记日志
+// auto 下页面启动数据读取失败且账户无历史标志记录时返回该错误
 func (c *Client) resolveAssistantProtocol(ctx context.Context, accountID string) (bool, error) {
 	var agency bool
 	var basis string
@@ -270,8 +273,9 @@ func (c *Client) resolveAssistantProtocol(ctx context.Context, accountID string)
 	return agency, nil
 }
 
-// EncodeAssistantRequest 编码写代码助手 agency 协议一轮的 StreamRunAgentTask 请求
-// field 4 由 WAA proof 写入；contents 为空且带 trajectory 时用于同一任务的断流重连
+// EncodeAssistantRequest 按 docs/build.md「StreamRunAgentTask（`agency`）」编码 agency 请求
+// 槽位（9 元或续接 13 元）：field 1 应用、2 trajectory、3 contents、4 WAA proof、5 选项(框架=2)、
+// 6 模型、7 思考配置、8 游标、9 runID、13 [interactionID, cursor]；空 contents 带 trajectory 用于断流重连
 func EncodeAssistantRequest(request GenerateRequest, defaults GenerationDefaults, target assistantTarget, requestID string) ([]byte, int, error) {
 	contents := []any{}
 	if len(request.Contents) > 0 {
@@ -316,7 +320,9 @@ func EncodeAssistantRequest(request GenerateRequest, defaults GenerationDefaults
 	return marshalWAAArray(wire, assistantProofField)
 }
 
-// EncodeLegacyAssistantRequest 编码写代码助手 legacy 协议一轮的 CodeAssistantOffline 请求（29 元数组，field 2 为 WAA proof）
+// EncodeLegacyAssistantRequest 按 docs/build.md「CodeAssistantOffline（`legacy`）」编码 29 元数组请求
+// 槽位：field 1 contents、2 WAA proof、6(1/2)、8 模型、9 自定义指令、12 应用、14([2,null,2]/[2])、
+// 16(1)、19 思考配置、21 续接 trajectory、23(fresh=1)、29 runID
 func EncodeLegacyAssistantRequest(request GenerateRequest, defaults GenerationDefaults, target assistantTarget, requestID string) ([]byte, int, error) {
 	contents, err := encodeContents(request.Contents)
 	if err != nil {
@@ -361,7 +367,11 @@ func assistantAgentBinding(applet string, contents []Content) string {
 			case part.Text != "":
 				values = append(values, part.Text)
 			case part.InlineData != nil:
-				values = append(values, base64.StdEncoding.EncodeToString(part.InlineData.Data))
+				if raw := part.InlineData.RawBase64(); raw != nil {
+					values = append(values, string(raw))
+				} else {
+					values = append(values, base64.StdEncoding.EncodeToString(part.InlineData.Bytes()))
+				}
 			case part.File != nil:
 				values = append(values, part.File.ID)
 			default:
@@ -405,7 +415,7 @@ func assistantContextDigest(request GenerateRequest) (string, error) {
 // assistantToolPrompt 改写写代码助手的一轮请求，返回改写后的请求与是否用了说明文件
 // 前 transcriptEnd 轮转录，只提交 start 起的对话轮
 // file 为真或自定义指令超过 assistantInstructionLimit 字节时用说明文件，context 为真时说明文件含系统提示词
-// 转录与说明文件的格式依据见 docs/build.md 的“对话历史转录”与“说明文件”两节
+// 转录与说明文件的格式依据见 docs/build.md「对话历史转录」「说明文件」
 func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, file bool, context bool) (GenerateRequest, bool, error) {
 	system, declarations, err := assistantContext(request)
 	if err != nil {
@@ -422,52 +432,9 @@ func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, 
 	if request.Tools.GoogleSearch != nil {
 		prompt += assistantSearchRule
 	}
-	turns := make([][]Part, 0, len(request.Contents))
-	var pending []FunctionCall
-	for index, content := range request.Contents {
-		linked, err := linkFunctionResults(content, &pending)
-		if err != nil {
-			return request, false, fmt.Errorf("contents[%d]: %w", index, err)
-		}
-		parts := make([]Part, 0, len(linked.Parts))
-		fence := ""
-		var block []any
-		flush := func() error {
-			if len(block) == 0 {
-				return nil
-			}
-			encoded, err := scriptJSON(block)
-			if err != nil {
-				return fmt.Errorf("contents[%d]: %w", index, err)
-			}
-			parts = append(parts, Part{Text: fence + "\n" + encoded + "\n```"})
-			block = nil
-			return nil
-		}
-		for _, part := range linked.Parts {
-			next, entry := "", any(nil)
-			switch {
-			case part.FunctionCall != nil:
-				next, entry = assistantCallFence, assistantCall{Name: part.FunctionCall.Name, Arguments: transcriptJSON(part.FunctionCall.Arguments)}
-			case part.FunctionResult != nil:
-				next, entry = assistantResultFence, assistantResult{Name: part.FunctionResult.Name, Response: transcriptJSON(part.FunctionResult.Content)}
-			}
-			if next != fence {
-				if err := flush(); err != nil {
-					return request, false, err
-				}
-				fence = next
-			}
-			if entry == nil {
-				parts = append(parts, part)
-				continue
-			}
-			block = append(block, entry)
-		}
-		if err := flush(); err != nil {
-			return request, false, err
-		}
-		turns = append(turns, parts)
+	turns, err := assistantEncodedTurns(request.Contents, transcriptEnd, start)
+	if err != nil {
+		return request, false, err
 	}
 	var transcript string
 	var attachments []Part
@@ -537,7 +504,281 @@ func assistantToolPrompt(request GenerateRequest, transcriptEnd int, start int, 
 	return request, file, nil
 }
 
-// assistantTranscript 返回 contents 按 open 与 close 包住转录成的文本与其中的附件：各轮取 turns 中同一位置改写后的 Part，去掉思考与空 Part，附件写为编号，附件依次以编号文本 Part 与附件 Part 返回
+// assistantEncodedTurns 关联函数调用与结果并按前置调用顺序重排（兼顾单轮多结果与连续 RoleTool 轮）
+// 多调用批次仅返回部分结果时附带 <=512 字节的调用参数，最后把相邻调用与结果合并为代码块
+func assistantEncodedTurns(contents []Content, transcriptEnd int, start int) ([][]Part, error) {
+	type alignedPart struct {
+		part    Part
+		slot    int
+		matched *FunctionCall
+		gapped  bool
+	}
+	type alignedTurn struct {
+		role      Role
+		parts     []alignedPart
+		firstSlot int
+	}
+	const maxGappedArgBytes = 512
+	aligned := make([]alignedTurn, len(contents))
+	var batch []FunctionCall
+	var used []bool
+	var batchTurns []int
+	matchCall := func(result *FunctionResult) int {
+		matched := -1
+		if result.ID != "" {
+			for i, call := range batch {
+				if !used[i] && call.ID == result.ID {
+					matched = i
+					break
+				}
+			}
+		}
+		if matched < 0 {
+			only := -1
+			remaining := 0
+			for i := range batch {
+				if !used[i] {
+					only = i
+					remaining++
+				}
+			}
+			if remaining == 1 && (result.Name == "" || result.Name == batch[only].Name) {
+				matched = only
+			}
+		}
+		if matched < 0 && result.Name != "" {
+			for i, call := range batch {
+				if !used[i] && call.Name == result.Name {
+					matched = i
+					break
+				}
+			}
+		}
+		if matched >= 0 {
+			used[matched] = true
+		}
+		return matched
+	}
+	finalizeBatch := func() {
+		if len(batchTurns) == 0 {
+			batch, used = nil, nil
+			return
+		}
+		matchedCount := 0
+		for _, ok := range used {
+			if ok {
+				matchedCount++
+			}
+		}
+		if len(batch) > 1 && matchedCount < len(batch) {
+			for _, idx := range batchTurns {
+				for pIdx := range aligned[idx].parts {
+					if aligned[idx].parts[pIdx].matched != nil {
+						aligned[idx].parts[pIdx].gapped = true
+					}
+				}
+			}
+		}
+		// 按 transcriptEnd 与 start 划段，段内全部 RoleTool 轮按调用顺序重排并放回原位，夹在中间的 RoleUser 轮留在原位
+		segmentOf := func(index int) int {
+			switch {
+			case index < transcriptEnd:
+				return 0
+			case index < start:
+				return 1
+			default:
+				return 2
+			}
+		}
+		for pos := 0; pos < len(batchTurns); {
+			if aligned[batchTurns[pos]].role != RoleTool {
+				pos++
+				continue
+			}
+			seg := segmentOf(batchTurns[pos])
+			var indices []int
+			var turns []alignedTurn
+			for pos < len(batchTurns) && aligned[batchTurns[pos]].role == RoleTool && segmentOf(batchTurns[pos]) == seg {
+				idx := batchTurns[pos]
+				indices = append(indices, idx)
+				turns = append(turns, aligned[idx])
+				pos++
+			}
+			if len(turns) > 1 {
+				slices.SortStableFunc(turns, func(a, b alignedTurn) int {
+					return cmp.Compare(a.firstSlot, b.firstSlot)
+				})
+				for i, idx := range indices {
+					aligned[idx] = turns[i]
+				}
+			}
+		}
+		batch, used, batchTurns = nil, nil, nil
+	}
+	prevAssistant := false
+	for index, content := range contents {
+		if content.Role == RoleAssistant {
+			if !prevAssistant {
+				finalizeBatch()
+			}
+			prevAssistant = true
+			parts := make([]alignedPart, len(content.Parts))
+			for pIdx, part := range content.Parts {
+				if part.FunctionCall != nil {
+					batch = append(batch, *part.FunctionCall)
+					used = append(used, false)
+				}
+				parts[pIdx] = alignedPart{part: part, slot: -1}
+			}
+			aligned[index] = alignedTurn{role: content.Role, parts: parts, firstSlot: -1}
+			continue
+		}
+		prevAssistant = false
+		hasResult := slices.ContainsFunc(content.Parts, func(part Part) bool { return part.FunctionResult != nil })
+		if content.Role == RoleUser && !hasResult {
+			parts := make([]alignedPart, len(content.Parts))
+			for pIdx, part := range content.Parts {
+				parts[pIdx] = alignedPart{part: part, slot: -1}
+			}
+			aligned[index] = alignedTurn{role: content.Role, parts: parts, firstSlot: -1}
+			continue
+		}
+		parts := make([]alignedPart, 0, len(content.Parts))
+		firstSlot := len(batch)
+		for pIdx, part := range content.Parts {
+			if part.FunctionResult == nil {
+				parts = append(parts, alignedPart{part: part, slot: -1})
+				continue
+			}
+			slot := matchCall(part.FunctionResult)
+			if slot < 0 {
+				transcript, err := ToolPartTranscript(part)
+				if err != nil {
+					return nil, fmt.Errorf("contents[%d]: part %d: %w", index, pIdx, err)
+				}
+				parts = append(parts, alignedPart{part: Part{Text: transcript}, slot: -1})
+				continue
+			}
+			matchedCall := batch[slot]
+			if part.FunctionResult.Name == "" {
+				named := *part.FunctionResult
+				named.Name = matchedCall.Name
+				part.FunctionResult = &named
+			}
+			if slot < firstSlot {
+				firstSlot = slot
+			}
+			parts = append(parts, alignedPart{part: part, slot: slot, matched: &matchedCall})
+		}
+		// 单轮内全部 FunctionResult（各自携带紧随其后的非文本媒体附件）按调用槽位重排，非结果文本留在原位
+		if len(batch) > 1 && hasResult {
+			type resultGroup struct {
+				slot  int
+				items []alignedPart
+			}
+			type slotEntry struct {
+				isGroup bool
+				part    alignedPart
+			}
+			var entries []slotEntry
+			var groups []resultGroup
+			for pos := 0; pos < len(parts); {
+				if parts[pos].part.FunctionResult == nil {
+					entries = append(entries, slotEntry{part: parts[pos]})
+					pos++
+					continue
+				}
+				slot := parts[pos].slot
+				group := []alignedPart{parts[pos]}
+				pos++
+				for pos < len(parts) {
+					next := parts[pos].part
+					if next.Thought || next.FunctionResult != nil || next.FunctionCall != nil || next.textOnly() || !next.payload() {
+						break
+					}
+					group = append(group, parts[pos])
+					pos++
+				}
+				groups = append(groups, resultGroup{slot: slot, items: group})
+				entries = append(entries, slotEntry{isGroup: true})
+			}
+			if len(groups) > 1 {
+				slices.SortStableFunc(groups, func(a, b resultGroup) int {
+					return cmp.Compare(a.slot, b.slot)
+				})
+				reordered := make([]alignedPart, 0, len(parts))
+				groupIndex := 0
+				for _, entry := range entries {
+					if entry.isGroup {
+						reordered = append(reordered, groups[groupIndex].items...)
+						groupIndex++
+					} else {
+						reordered = append(reordered, entry.part)
+					}
+				}
+				parts = reordered
+			}
+		}
+		aligned[index] = alignedTurn{role: content.Role, parts: parts, firstSlot: firstSlot}
+		if hasResult || content.Role == RoleTool {
+			batchTurns = append(batchTurns, index)
+		}
+	}
+	finalizeBatch()
+	turns := make([][]Part, len(aligned))
+	for index, turn := range aligned {
+		if index >= transcriptEnd && index < start {
+			continue
+		}
+		parts := make([]Part, 0, len(turn.parts))
+		fence := ""
+		var block []any
+		flush := func() error {
+			if len(block) == 0 {
+				return nil
+			}
+			encoded, err := scriptJSON(block)
+			if err != nil {
+				return fmt.Errorf("contents[%d]: %w", index, err)
+			}
+			parts = append(parts, Part{Text: fence + "\n" + encoded + "\n```"})
+			block = nil
+			return nil
+		}
+		for _, item := range turn.parts {
+			next, entry := "", any(nil)
+			switch {
+			case item.part.FunctionCall != nil:
+				next, entry = assistantCallFence, assistantCall{Name: item.part.FunctionCall.Name, Arguments: transcriptJSON(item.part.FunctionCall.Arguments)}
+			case item.part.FunctionResult != nil:
+				res := assistantResult{Name: item.part.FunctionResult.Name, Response: transcriptJSON(item.part.FunctionResult.Content)}
+				if item.gapped && item.matched != nil && !isJSONNull(item.matched.Arguments) && len(item.matched.Arguments) <= maxGappedArgBytes {
+					res.Arguments = transcriptJSON(item.matched.Arguments)
+				}
+				next, entry = assistantResultFence, res
+			}
+			if next != fence {
+				if err := flush(); err != nil {
+					return nil, err
+				}
+				fence = next
+			}
+			if entry == nil {
+				parts = append(parts, item.part)
+				continue
+			}
+			block = append(block, entry)
+		}
+		if err := flush(); err != nil {
+			return nil, err
+		}
+		turns[index] = parts
+	}
+	return turns, nil
+}
+
+// assistantTranscript 按 open/close 包住 contents 转录为文本并收集附件
+// 各轮取 turns 同位置改写后的 Part，忽略思考与空 Part，附件编为 [attachment N] 并成对返回编号文本与附件 Part
 func assistantTranscript(contents []Content, turns [][]Part, open string, close string) (string, []Part) {
 	var transcript strings.Builder
 	var attachments []Part
@@ -596,7 +837,7 @@ func assistantPartsTooLong(contents []Content) bool {
 
 // planAssistantTurn 按续接的 trajectory 改写请求，返回本轮之后自定义指令中转录的开头分组数与说明文件摘要
 // 用了说明文件时开头分组数为 0
-// 续接与开启新 trajectory 的转录规则见 docs/build.md 的“对话历史转录”与“说明文件”两节
+// 续接与开启新 trajectory 的转录规则见 docs/build.md「对话历史转录」「说明文件」
 func planAssistantTurn(request GenerateRequest, links []turnLink, trajectory *assistantTrajectory, start int) (GenerateRequest, int, string, error) {
 	context, err := assistantContextDigest(request)
 	if err != nil {
@@ -642,8 +883,10 @@ func assistantPromptText(contents []Content) string {
 	return strings.Join(texts, "\n")
 }
 
-// prepareAssistantTurn 决定本轮提交到的 trajectory 并改写请求：对话续接得上账户应用中保存的 trajectory 时只提交续接位置之后的轮次，否则在应用中开启新 trajectory，账户没有应用或应用已被删除时照官网新建应用；附件与说明文件的上传和新建应用、开启新 trajectory 的请求同时进行
-func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, request GenerateRequest, links []turnLink, apiKey string, agency bool) (assistantTurn, error) {
+// prepareAssistantTurn 按 docs/build.md「对话与应用」确定本轮提交目标并改写请求
+// 续接已有 trajectory 时仅提交续接点后轮次，否则新开 trajectory；无应用或 404 时新建应用
+// 附件与说明文件上传和新建应用、开启新 trajectory 并发执行
+func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, request GenerateRequest, rawContents []Content, links []turnLink, apiKey string, agency bool) (assistantTurn, error) {
 	applet := lease.assistantAppletID()
 	var opened assistantOpenedApplet
 	if applet != "" {
@@ -657,7 +900,7 @@ func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, 
 	var trajectory *assistantTrajectory
 	start := 0
 	if applet != "" {
-		trajectory, start = lease.findAssistantTrajectory(apiKey, links)
+		trajectory, start = lease.findAssistantTrajectory(apiKey, rawContents, links)
 	}
 	if trajectory != nil && !canContinueAssistantTrajectory(trajectory, opened, agency) {
 		trajectory, start = nil, 0
@@ -688,7 +931,7 @@ func (c *Client) prepareAssistantTurn(ctx context.Context, lease *AccountLease, 
 		newTraj := ""
 		if agency {
 			// 已有应用中的新 trajectory 由客户端生成大写 UUIDv4 写入 field 2
-			newTraj = strings.ToUpper(uuid.NewString())
+			newTraj = strings.ToUpper(newUUIDv4())
 		}
 		turn.target = assistantTarget{applet: applet, trajectory: newTraj, fresh: true, agency: agency}
 	}
@@ -749,20 +992,23 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 		}
 	}
 	apiKey, _ := ctx.Value(apiKeyContextKey{}).(string)
-	historyDigest := assistantHistoryDigest(request.Contents)
-	links := turnLinks(request.Contents)
-	request.Contents = assistantSearches.restore(apiKey, request.Contents)
+	if !request.assistantSystemResolved {
+		request.System, request.Contents = lease.resolveAssistantSystemTurn(apiKey, request.System, request.Contents)
+	}
+	rawContents := request.Contents
+	links := turnLinks(rawContents)
+	request.Contents = assistantSearches.restore(apiKey, rawContents)
 	cleanup := &assistantCleanup{client: c, ctx: context.WithoutCancel(ctx), lease: lease, agency: agency, startedAt: time.Now(), release: lease.Retain()}
 	var stream *RPCResponse
 	var legacyStreamBody []byte
 	for recreated := false; ; recreated = true {
-		turn, err := c.prepareAssistantTurn(ctx, lease, request, links, apiKey, agency)
+		turn, err := c.prepareAssistantTurn(ctx, lease, request, rawContents, links, apiKey, agency)
 		if err != nil {
 			cleanup.run()
 			return nil, nil, err
 		}
 		cleanup.turn = turn
-		runID := strings.ToUpper(uuid.NewString())
+		runID := strings.ToUpper(newUUIDv4())
 		var legacyGen assistantGeneration
 		if agency {
 			stream, err = c.openAssistantAgencyGeneration(ctx, turn.request, entry, turn.target, runID)
@@ -893,7 +1139,7 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			followUp.Contents = []Content{{Role: RoleUser, Parts: []Part{{Text: prompt}}}}
 			_, traj, cursor, interactionID := cleanup.snapshotResume()
 			nextTarget := assistantTarget{applet: turn.target.applet, trajectory: traj, cursor: cursor, interactionID: interactionID, agency: agency}
-			nextRunID := strings.ToUpper(uuid.NewString())
+			nextRunID := strings.ToUpper(newUUIDv4())
 			var follow *RPCResponse
 			var nextStreamBody []byte
 			if agency {
@@ -923,7 +1169,9 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			cleanup.setError(err)
 			return err
 		}
-		assistantSearches.store(apiKey, historyDigest, answer.String(), append(searches, decoder.searches...))
+		if allSearches := append(searches, decoder.searches...); len(allSearches) > 0 && strings.TrimSpace(answer.String()) != "" {
+			assistantSearches.store(apiKey, assistantHistoryDigest(rawContents), answer.String(), allSearches)
+		}
 		if decoder.finished && !decoder.stopped && !decoder.malformed && !decoder.invalidTool {
 			_, traj, cursor, interactionID := cleanup.snapshotResume()
 			proto := assistantProtocolLegacy
@@ -933,8 +1181,10 @@ func (c *Client) sendAssistant(ctx context.Context, request GenerateRequest, ent
 			history := append(slices.Clone(request.Contents), Content{Role: RoleAssistant, Parts: []Part{{Text: answer.String()}}})
 			cleanup.history.Store(&history)
 			if traj != "" {
+				tip, callTip := assistantNextTips(apiKey, rawContents, links, reply)
 				cleanup.record.Store(&assistantTrajectory{
-					Tip:           assistantTip(apiKey, turnLinkDigest(links[len(links)-1].digest, true, reply)),
+					Tip:           tip,
+					CallTip:       callTip,
 					ID:            traj,
 					Cursor:        cursor,
 					InteractionID: interactionID,
@@ -990,7 +1240,8 @@ func (c *Client) openAssistantAgencyGeneration(ctx context.Context, request Gene
 	return response, nil
 }
 
-// openAssistantLegacyGeneration 经 MakerSuiteService/CodeAssistantOffline 提交任务，再经 StreamCodeAssistantOfflineGeneration 打开任务流
+// openAssistantLegacyGeneration 经 CodeAssistantOffline 提交任务，
+// 再经 StreamCodeAssistantOfflineGeneration 打开任务流
 func (c *Client) openAssistantLegacyGeneration(ctx context.Context, request GenerateRequest, entry modelEntry, target assistantTarget, runID string) (assistantGeneration, []byte, *RPCResponse, error) {
 	body, proofAt, err := EncodeLegacyAssistantRequest(request, entry.defaults, target, runID)
 	if err != nil {
@@ -1007,6 +1258,7 @@ func (c *Client) openAssistantLegacyGeneration(ctx context.Context, request Gene
 		return assistantGeneration{}, nil, nil, fmt.Errorf("发送 AI Studio %s: %w", assistantOfflineMethod, err)
 	}
 	generation, err := decodeAssistantGeneration(response.Body)
+	response.finish(err)
 	if closeErr := response.Body.Close(); err == nil && closeErr != nil {
 		err = closeErr
 	}
@@ -1055,31 +1307,38 @@ type assistantSearchKey struct {
 	answer  string
 }
 
+// writeAssistantHistoryContent 把单轮对话的角色与各非思考 Part 写入摘要器，内联数据以其 SHA-256 计入，思考签名不计入
+func writeAssistantHistoryContent(digest hash.Hash, content Content) {
+	digest.Write([]byte(content.Role))
+	digest.Write([]byte{0})
+	for _, part := range content.Parts {
+		if part.Thought {
+			continue
+		}
+		part.ThoughtSignature = ""
+		if part.InlineData != nil {
+			sum := part.InlineData.SHA256()
+			part.InlineData = &Blob{MIME: part.InlineData.MIME, Data: sum[:]}
+		}
+		encoded, _ := json.Marshal(part)
+		digest.Write(encoded)
+		digest.Write([]byte{0})
+	}
+	digest.Write([]byte{1})
+}
+
 // assistantHistoryDigest 返回对话轮角色与各非思考 Part 的 SHA-256 摘要，内联数据以其 SHA-256 计入，思考签名不计入
 func assistantHistoryDigest(contents []Content) string {
 	digest := sha256.New()
 	for _, content := range contents {
-		digest.Write([]byte(content.Role))
-		digest.Write([]byte{0})
-		for _, part := range content.Parts {
-			if part.Thought {
-				continue
-			}
-			part.ThoughtSignature = ""
-			if part.InlineData != nil {
-				sum := part.InlineData.SHA256()
-				part.InlineData = &Blob{MIME: part.InlineData.MIME, Data: sum[:]}
-			}
-			encoded, _ := json.Marshal(part)
-			digest.Write(encoded)
-			digest.Write([]byte{0})
-		}
-		digest.Write([]byte{1})
+		writeAssistantHistoryContent(digest, content)
 	}
-	return fmt.Sprintf("%x", digest.Sum(nil))
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
-// assistantSearchHistory 按 API key、之前的对话与模型回复正文保存该轮 search_web 的查询与摘要，同一 key 回传同一对话与回复时补回对话历史
+// assistantSearchHistory 按 API key、前序对话摘要与回复正文缓存 search_web 结果
+// 采用 FIFO 淘汰（上限 assistantSearchHistoryLimit），mu 保护 entries 与 order，并发安全
+// 同一 key 回传同一对话与回复时补回历史
 type assistantSearchHistory struct {
 	mu      sync.Mutex
 	entries map[assistantSearchKey][]string
@@ -1107,27 +1366,47 @@ func (history *assistantSearchHistory) store(apiKey string, digest string, answe
 // restore 在同一 API key 下之前的对话与正文都和保存的回复相同的模型轮开头补回该轮的 search_web 结果
 func (history *assistantSearchHistory) restore(apiKey string, contents []Content) []Content {
 	history.mu.Lock()
-	defer history.mu.Unlock()
-	restored := slices.Clone(contents)
-	for index, content := range restored {
-		if content.Role != RoleAssistant {
-			continue
-		}
-		var answer strings.Builder
-		for _, part := range content.Parts {
-			if !part.Thought {
-				answer.WriteString(part.Text)
+	empty := len(history.entries) == 0
+	history.mu.Unlock()
+	if empty {
+		return contents
+	}
+	var restored []Content
+	digest := sha256.New()
+	var sum [sha256.Size]byte
+	for index, content := range contents {
+		if content.Role == RoleAssistant {
+			var answer strings.Builder
+			for _, part := range content.Parts {
+				if !part.Thought {
+					answer.WriteString(part.Text)
+				}
+			}
+			if trimmed := strings.TrimSpace(answer.String()); trimmed != "" {
+				key := assistantSearchKey{
+					apiKey:  apiKey,
+					history: hex.EncodeToString(digest.Sum(sum[:0])),
+					answer:  trimmed,
+				}
+				history.mu.Lock()
+				searches := history.entries[key]
+				history.mu.Unlock()
+				if len(searches) > 0 {
+					if restored == nil {
+						restored = slices.Clone(contents)
+					}
+					parts := make([]Part, 0, len(searches)+len(content.Parts))
+					for _, search := range searches {
+						parts = append(parts, Part{Text: search})
+					}
+					restored[index].Parts = append(parts, content.Parts...)
+				}
 			}
 		}
-		searches := history.entries[assistantSearchKey{apiKey: apiKey, history: assistantHistoryDigest(contents[:index]), answer: strings.TrimSpace(answer.String())}]
-		if len(searches) == 0 {
-			continue
-		}
-		parts := make([]Part, 0, len(searches)+len(content.Parts))
-		for _, search := range searches {
-			parts = append(parts, Part{Text: search})
-		}
-		restored[index].Parts = append(parts, content.Parts...)
+		writeAssistantHistoryContent(digest, content)
+	}
+	if restored == nil {
+		return contents
 	}
 	return restored
 }
@@ -1156,19 +1435,22 @@ func (c *Client) uploadAssistantAttachments(ctx context.Context, accountID strin
 				return nil, fmt.Errorf("AI Studio transport 不支持写代码助手附件上传")
 			}
 			count++
-			path, err := uploader.UploadAssistantFile(ctx, accountID, *blob)
+			rawBlob := *blob
+			rawBlob.Data = blob.Bytes()
+			path, err := uploader.UploadAssistantFile(ctx, accountID, rawBlob)
 			if err != nil {
 				return nil, fmt.Errorf("上传写代码助手附件 %d: %w", count, err)
 			}
 			parts[partIndex].InlineData = nil
-			parts[partIndex].Upload = &UploadRef{MIME: blob.MIME, Path: path, Name: fmt.Sprintf("attachment-%d%s", count, assistantAttachmentExtensions[blob.MIME]), Size: int64(len(blob.Data))}
+			parts[partIndex].Upload = &UploadRef{MIME: blob.MIME, Path: path, Name: fmt.Sprintf("attachment-%d%s", count, assistantAttachmentExtensions[blob.MIME]), Size: int64(len(rawBlob.Data))}
 		}
 		rewritten[index] = Content{Role: content.Role, Parts: parts}
 	}
 	return rewritten, nil
 }
 
-// assistantCleanup 在任务流关闭后按本轮是否完整结束保存或放弃 trajectory 的续接位置，取消未完成的任务、发送每轮 MakerSuiteService/Log 与回复后的伴随请求，完成后归还请求开始时保留的账户租约
+// assistantCleanup 在任务流关闭后收尾：保存或放弃 trajectory 续接点，后台取消未完成任务、发 Log 与后置伴随请求，最终归还租约
+// once 保证收尾只执行一次；completed/record/history 使用原子字段供流读取协程与收尾协程无锁交接
 type assistantCleanup struct {
 	client *Client
 	// ctx 是不随请求取消、带有账户租约的请求上下文
@@ -1307,7 +1589,8 @@ func (cleanup *assistantCleanup) snapshotCancel() assistantRunSnapshot {
 	}
 }
 
-// cancel 按协议取消正在运行的任务：agency 发 CancelAgentTask + ListAppletSecrets，legacy 发 CancelCodeAssistantOfflineGeneration；任务已结束或不存在视为已停止
+// cancel 按 docs/build.md「取消」取消运行中的任务：agency 发 CancelAgentTask + ListAppletSecrets，
+// legacy 发 CancelCodeAssistantOfflineGeneration；上游返回 FAILED_PRECONDITION(9) 或 NOT_FOUND(5) 视为已停止
 func (cleanup *assistantCleanup) cancel(ctx context.Context) error {
 	run := cleanup.snapshotCancel()
 	accountID := cleanup.lease.Account().ID
@@ -1350,7 +1633,8 @@ func (cleanup *assistantCleanup) cancel(ctx context.Context) error {
 	return err
 }
 
-// run 执行一次清理：保存或放弃续接位置，未完成的任务取消、每轮结束的 MakerSuiteService/Log 与回复后的伴随请求都在后台以独立期限发送，之后归还租约；只剩伴随请求时账户立即可接其他 -build 请求
+// run 执行一次性清理：先更新续接点，再以独立期限（assistantCleanupTimeout）在后台执行取消、Log 与伴随请求并归还租约
+// 仅剩后置伴随请求时立即释放账户 -build 占用，允许接下一轮请求
 func (cleanup *assistantCleanup) run() {
 	cleanup.once.Do(func() {
 		accountID := cleanup.lease.Account().ID
@@ -1430,7 +1714,6 @@ type assistantStreamBody struct {
 	cleanup *assistantCleanup
 }
 
-// Close 关闭任务流并清理
 func (body *assistantStreamBody) Close() error {
 	err := body.ReadCloser.Close()
 	body.cleanup.run()
