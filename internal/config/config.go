@@ -55,6 +55,8 @@ var configFields = []configField{
 		set: setMaxAccountSwitches,
 		get: func(c Config) string { return strconv.Itoa(c.MaxAccountSwitches) },
 	},
+	nonNegativeIntField("HIGH_DEMAND_RETRIES", func(c *Config) *int { return &c.HighDemandRetries }),
+	nonNegativeIntField("HIGH_DEMAND_RETRY_DELAY", func(c *Config) *int { return &c.HighDemandRetryDelay }),
 	textField("ACCOUNT_SWITCH_INTERVAL", func(c *Config) *string { return &c.AccountSwitchInterval }, lowerTrim),
 	textField("MAX_QUOTA_SWITCHES", func(c *Config) *string { return &c.MaxQuotaSwitches }, lowerTrim),
 	{
@@ -143,6 +145,12 @@ const FirstEventTimeoutOff = "off"
 
 const DefaultMaxAccountSwitches = 3
 
+// DefaultHighDemandRetries 是上游高负载时每个请求重试次数上限的出厂值
+const DefaultHighDemandRetries = 3
+
+// DefaultHighDemandRetryDelay 是高负载重试基础等待秒数的出厂值
+const DefaultHighDemandRetryDelay = 3
+
 // AccountSwitchIntervalOff 表示换号前不等待最短间隔
 const AccountSwitchIntervalOff = "off"
 
@@ -221,6 +229,8 @@ type Config struct {
 	RoutingStrategy        string
 	AccountOrder           string
 	MaxAccountSwitches     int
+	HighDemandRetries      int // 上游高负载（HTTP 503、协议错误码 14）时每个请求的重试次数上限，0 表示不重试
+	HighDemandRetryDelay   int // 高负载重试前的基础等待秒数，实际等待在此上下 20% 内随机浮动
 	AccountSwitchInterval  string
 	MaxQuotaSwitches       string
 	UpstreamChannels       []string
@@ -289,6 +299,8 @@ func Default() Config {
 		PerAccountConcurrency:  defaultAccountConcurrency,
 		RoutingStrategy:        "round-robin",
 		MaxAccountSwitches:     DefaultMaxAccountSwitches,
+		HighDemandRetries:      DefaultHighDemandRetries,
+		HighDemandRetryDelay:   DefaultHighDemandRetryDelay,
 		AccountSwitchInterval:  AccountSwitchIntervalOff,
 		MaxQuotaSwitches:       MaxQuotaSwitchesOff,
 		UpstreamChannels:       []string{"playground"},

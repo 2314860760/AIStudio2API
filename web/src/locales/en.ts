@@ -635,6 +635,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': 'Minimum switch interval',
   'settings.accountSwitchIntervalHelp':
     'When a request switches accounts, the next account waits at least this long before contacting Google, so a request does not burn through every account within seconds',
+  'settings.highDemandRetries': 'High-demand retry limit',
+  'settings.highDemandRetriesHelp':
+    'How many times a request retries when upstream returns HTTP 503 with protocol error code 14 (model experiencing high demand); round-robin switches to another account while fill-first retries the same account; 0 disables retrying, and HTTP 424 is returned once retries run out',
+  'settings.highDemandRetryDelay': 'Retry delay (seconds)',
+  'settings.highDemandRetryDelayHelp':
+    'Seconds to wait before each high-demand retry, randomly varied by ±20% so retries do not fire together; 0 means no wait',
   'settings.authPathAdd': 'Add path',
   'settings.authPathBrowse': 'Browse',
   'settings.authPathRemove': 'Remove {path}',

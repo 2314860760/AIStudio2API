@@ -643,6 +643,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': 'Intervalle minimal entre changements',
   'settings.accountSwitchIntervalHelp':
     'Quand une requête change de compte, le compte suivant attend au moins ce délai avant de contacter Google, pour ne pas épuiser tous les comptes en quelques secondes',
+  'settings.highDemandRetries': 'Tentatives en cas de forte demande',
+  'settings.highDemandRetriesHelp':
+    "Nombre de tentatives par requête quand l'amont renvoie HTTP 503 avec le code d'erreur de protocole 14 (modèle en forte demande) ; le round-robin change de compte, le fill-first réessaie le même compte ; 0 désactive les tentatives et renvoie HTTP 424 une fois épuisées",
+  'settings.highDemandRetryDelay': 'Délai avant nouvelle tentative (secondes)',
+  'settings.highDemandRetryDelayHelp':
+    'Secondes à attendre avant chaque nouvelle tentative, à ±20 % près pour éviter les rafales ; 0 = aucune attente',
   'settings.authPathAdd': 'Ajouter un chemin',
   'settings.authPathBrowse': 'Parcourir',
   'settings.authPathRemove': 'Retirer {path}',

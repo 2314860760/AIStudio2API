@@ -492,6 +492,10 @@ export interface ServiceConfig {
   warm_startup_concurrency: number
   per_account_concurrency: number
   max_account_switches: number
+  // high_demand_retries 是上游高负载（HTTP 503、协议错误码 14）时每个请求的重试次数上限，0 表示不重试
+  high_demand_retries: number
+  // high_demand_retry_delay 是高负载重试前的基础等待秒数，实际等待在上下 20% 内随机浮动
+  high_demand_retry_delay: number
   // account_switch_interval 是同一请求换号前从上一次失败起等待的秒数，off 为不等待
   account_switch_interval: string
   // max_quota_switches 是同一请求因额度用尽换号的次数上限，off 为不限

@@ -24,6 +24,11 @@ type httpStatusError interface {
 	HTTPStatus() int
 }
 
+// publicReasonProvider 是自带对外失败原因的错误，让错误类型决定写给客户端的原因文案
+type publicReasonProvider interface {
+	PublicReason() string
+}
+
 type errorCodeProvider interface {
 	ErrorCode() string
 }
@@ -383,6 +388,12 @@ func publicText(message string) string {
 
 // publicReason 返回请求失败写给 API 客户端的英文原因：上游错误取上游原始消息，账户都不可调度时按状态给出账户数，其余 5xx 只取最内层原因
 func publicReason(err error) string {
+	var provider publicReasonProvider
+	if errors.As(err, &provider) {
+		if reason := provider.PublicReason(); reason != "" {
+			return publicText(reason)
+		}
+	}
 	var (
 		notReady *aistudio.AccountsNotReadyError
 		cooling  *aistudio.AllCoolingError
@@ -674,6 +685,7 @@ var geminiErrorStatuses = map[int]string{
 	http.StatusConflict:              "ALREADY_EXISTS",
 	http.StatusRequestEntityTooLarge: "INVALID_ARGUMENT",
 	http.StatusTooManyRequests:       "RESOURCE_EXHAUSTED",
+	http.StatusFailedDependency:      "FAILED_PRECONDITION",
 	http.StatusServiceUnavailable:    "UNAVAILABLE",
 	http.StatusGatewayTimeout:        "DEADLINE_EXCEEDED",
 }

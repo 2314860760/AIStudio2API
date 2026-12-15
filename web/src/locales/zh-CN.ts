@@ -610,6 +610,12 @@ export const messages = {
   'settings.accountSwitchInterval': '换号最短间隔',
   'settings.accountSwitchIntervalHelp':
     '一个请求换号时，下一个账户至少等这么久再向 Google 发请求，避免几秒内连续换遍账户',
+  'settings.highDemandRetries': '高负载重试次数',
+  'settings.highDemandRetriesHelp':
+    '上游返回 HTTP 503、协议错误码 14（模型当前需求过高）时，一个请求最多重试几次；轮询模式换号重试，粘性模式在同一账户重试；0 表示不重试，重试用尽后返回 HTTP 424',
+  'settings.highDemandRetryDelay': '重试等待秒数',
+  'settings.highDemandRetryDelayHelp':
+    '每次高负载重试前等待的秒数，实际等待在此基础上上下 20% 随机浮动，避免重试扎堆；0 表示不等待',
   'settings.authPathAdd': '添加路径',
   'settings.authPathBrowse': '浏览选择',
   'settings.authPathRemove': '移除 {path}',

@@ -634,6 +634,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': '계정 전환 최소 간격',
   'settings.accountSwitchIntervalHelp':
     '요청이 계정을 전환할 때 다음 계정은 최소 이 시간만큼 기다린 뒤 Google에 요청을 보내므로, 몇 초 만에 모든 계정을 소진하지 않습니다',
+  'settings.highDemandRetries': '과부하 재시도 횟수',
+  'settings.highDemandRetriesHelp':
+    '업스트림이 HTTP 503, 프로토콜 오류 코드 14(모델 수요 과다)를 반환할 때 요청당 최대 재시도 횟수입니다. 라운드 로빈은 다른 계정으로, 필 우선은 같은 계정에서 재시도합니다. 0이면 재시도하지 않으며, 모두 소진하면 HTTP 424를 반환합니다',
+  'settings.highDemandRetryDelay': '재시도 대기(초)',
+  'settings.highDemandRetryDelayHelp':
+    '과부하 재시도 전에 기다리는 초입니다. 실제 대기는 이 값을 기준으로 ±20% 범위에서 무작위로 변동합니다. 0이면 기다리지 않습니다',
   'settings.authPathAdd': '경로 추가',
   'settings.authPathBrowse': '찾아보기',
   'settings.authPathRemove': '{path} 제거',

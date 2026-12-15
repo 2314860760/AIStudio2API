@@ -640,6 +640,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': 'Mindestabstand zwischen Kontowechseln',
   'settings.accountSwitchIntervalHelp':
     'Wechselt eine Anfrage das Konto, wartet das nächste Konto mindestens so lange, bevor es Google kontaktiert, damit eine Anfrage nicht in Sekunden alle Konten aufbraucht',
+  'settings.highDemandRetries': 'Wiederholungen bei hoher Nachfrage',
+  'settings.highDemandRetriesHelp':
+    'Wie oft eine Anfrage wiederholt wird, wenn das Upstream HTTP 503 mit Protokollfehlercode 14 liefert (Modell stark nachgefragt); Round-Robin wechselt das Konto, Fill-First wiederholt beim selben Konto; 0 deaktiviert Wiederholungen, danach wird HTTP 424 zurückgegeben',
+  'settings.highDemandRetryDelay': 'Wartezeit vor Wiederholung (Sekunden)',
+  'settings.highDemandRetryDelayHelp':
+    'Sekunden, die vor jeder Wiederholung gewartet wird, mit ±20 % Zufallsabweichung, damit Wiederholungen nicht gleichzeitig auftreten; 0 bedeutet keine Wartezeit',
   'settings.authPathAdd': 'Pfad hinzufügen',
   'settings.authPathBrowse': 'Durchsuchen',
   'settings.authPathRemove': '{path} entfernen',

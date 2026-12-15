@@ -219,6 +219,10 @@ type trackedService struct {
 	hedges atomic.Int32
 	// maxAccountSwitches 是一个请求因非额度失败换号的次数上限，保存设置后立即替换
 	maxAccountSwitches atomic.Int64
+	// highDemandRetries 是上游高负载（HTTP 503、协议错误码 14）时每个请求的重试次数上限，保存设置后立即替换
+	highDemandRetries atomic.Int64
+	// highDemandRetryDelay 是高负载重试前的基础等待时长（纳秒），保存设置后立即替换
+	highDemandRetryDelay atomic.Int64
 	// accountSwitchInterval 是同一请求内换号前的最短等待间隔（纳秒），0 表示关闭
 	accountSwitchInterval atomic.Int64
 	// quotaSwitchLimit 编码额度失败换号上限：0 表示不限制，k > 0 表示最多换 k-1 次号（零值即默认不限）
@@ -285,6 +289,8 @@ func newTrackedService(
 	}
 	tracked.timeout.Store(int64(timeout))
 	tracked.SetRequestPolicy(nil, config.DefaultMaxAccountSwitches)
+	tracked.highDemandRetries.Store(config.DefaultHighDemandRetries)
+	tracked.highDemandRetryDelay.Store(int64(config.DefaultHighDemandRetryDelay) * int64(time.Second))
 	if pool != nil {
 		pool.SetShortQuotaObserver(tracked.refreshAccountStateAfterShortQuota)
 	}
@@ -401,6 +407,8 @@ func (service *trackedService) ApplyHotConfig(cfg config.Config) {
 	})
 	mapping, _ := config.ParseModelMapping(cfg.ModelMapping)
 	service.SetRequestPolicy(mapping, cfg.MaxAccountSwitches)
+	service.highDemandRetries.Store(int64(cfg.HighDemandRetries))
+	service.highDemandRetryDelay.Store(int64(cfg.HighDemandRetryDelay) * int64(time.Second))
 	switchInterval, _ := config.ParseAccountSwitchInterval(cfg.AccountSwitchInterval)
 	quotaLimit, quotaLimited, _ := config.ParseMaxQuotaSwitches(cfg.MaxQuotaSwitches)
 	service.SetSwitchPolicy(switchInterval, quotaLimit, quotaLimited)
@@ -2548,6 +2556,8 @@ type generateRetry struct {
 	rejectionRetried bool
 	// failures 是本次请求中换号重试的非额度失败次数
 	failures int
+	// highDemandRetried 是本次请求中因上游高负载（HTTP 503、协议错误码 14）已重试的次数
+	highDemandRetried int
 	// quotaFailures 是本次请求中因额度用尽换号重试的次数
 	quotaFailures int
 	// lastSwitchFailureAt 是上次准备换号时的失败时刻，用于满足最短换号间隔
@@ -2563,6 +2573,8 @@ type attemptOutcome struct {
 	failedAt      time.Time
 	accountID     string
 	accountLabel  string
+	// highDemandWait 是本次上游高负载失败后下一次重试前的等待时长
+	highDemandWait time.Duration
 }
 
 // generateWithRetry 执行跨账户重试、首事件备用请求（hedge）与终态事件转发
@@ -2846,6 +2858,14 @@ func (service *trackedService) generateWithRetry(
 		if len(broken) == 2 {
 			service.requests.logRequestProgress(request.ID, last.accountLabel, "WARN", "同模型同通道最近两个请求都因连接断开失败，本请求也连续两次连接断开，停止重试", attemptFields(modelID, err)...)
 			break
+		}
+		if last.highDemandWait > 0 {
+			service.requests.logRequestProgress(request.ID, last.accountLabel, "WARN", "上游高负载，重试",
+				append([]any{"wait", last.highDemandWait.Round(time.Millisecond), "retry", retry.highDemandRetried}, attemptFields(modelID, err)...)...)
+			if waitErr := service.waitHighDemandRetry(requestCtx, last.highDemandWait); waitErr != nil {
+				err = waitErr
+				break
+			}
 		}
 		if last.recoverWorker {
 			retry.recoveryAccountID = last.accountID
@@ -3421,6 +3441,40 @@ func (service *trackedService) settleAttempt(
 	if !quotaFailure && !buildRejected && !coolingDown {
 		retry.attemptFailure = err
 	}
+	// 上游高负载（HTTP 503、协议错误码 14）单独计数，不占用换号次数：
+	// 轮询模式换号重试，粘性模式在同一账户重试；用尽后以 HTTP 424 结束请求
+	highDemand := aistudio.HighDemandError(err) && requestCtx.Err() == nil && !quotaFailure && !rejected && denial == nil
+	var highDemandWait time.Duration
+	if highDemand {
+		limit := int(service.highDemandRetries.Load())
+		retryHighDemand, exhausted := highDemandRetryDecision(retry.highDemandRetried, limit)
+		switch {
+		case retryHighDemand:
+			retry.highDemandRetried++
+			retryable = true
+			highDemandWait = service.highDemandRetryWait()
+			if service.pool.RoutingStrategy() == "round-robin" && service.hasOtherEnabledAccount(accountID) {
+				// 轮询模式换号重试：保留刚失败的账户为已尝试，其余账户重新参与选择以便轮转
+				for id := range retry.attempted {
+					if id != accountID {
+						delete(retry.attempted, id)
+					}
+				}
+				retry.maxAttempts++
+			} else {
+				// 粘性模式（或没有其他账户可换）在同一账户重试
+				retry.recoveryAccountID = accountID
+				delete(retry.attempted, accountID)
+				retry.maxAttempts++
+			}
+		case exhausted:
+			err = &highDemandRetryError{err: err, retries: retry.highDemandRetried}
+			retryable = false
+		default:
+			// 重试次数为 0 时关闭该机制，按普通上游错误返回
+			retryable = false
+		}
+	}
 	if releaseErr := lease.Release(); releaseErr != nil {
 		return attemptOutcome{err: errors.Join(err, releaseErr), failedAt: time.Now(), accountID: accountID, accountLabel: accountLabel}
 	}
@@ -3442,13 +3496,14 @@ func (service *trackedService) settleAttempt(
 			retryable = false
 		}
 	}
-	if retryable && !buildRejected && !missingInlineMedia && !recoverWorker && !sameAccountChannel {
+	if retryable && !buildRejected && !missingInlineMedia && !recoverWorker && !sameAccountChannel && !highDemand {
 		retryable = service.countSwitchFailure(&retry.failures, &retry.quotaFailures, err)
 	}
 	return attemptOutcome{
 		err: err, retryable: retryable, recoverWorker: recoverWorker,
-		sameAccount: recoverWorker || buildRejected || missingInlineMedia || coolingDown || sameAccountChannel,
+		sameAccount: recoverWorker || buildRejected || missingInlineMedia || coolingDown || sameAccountChannel || highDemand,
 		failedAt:    time.Now(), accountID: accountID, accountLabel: accountLabel,
+		highDemandWait: highDemandWait,
 	}
 }
 

@@ -399,6 +399,8 @@ type RuntimeConfig struct {
 	RoutingStrategy           string               `json:"routing_strategy"`
 	AccountOrder              string               `json:"account_order"`
 	MaxAccountSwitches        int                  `json:"max_account_switches"`
+	HighDemandRetries         int                  `json:"high_demand_retries"`
+	HighDemandRetryDelay      int                  `json:"high_demand_retry_delay"`
 	AccountSwitchInterval     string               `json:"account_switch_interval"`
 	MaxQuotaSwitches          string               `json:"max_quota_switches"`
 	UpstreamChannels          []string             `json:"upstream_channels"`

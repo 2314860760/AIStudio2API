@@ -372,6 +372,8 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 | `ROUTING_STRATEGY` | 账户选择策略 | `round-robin` |
 | `ACCOUNT_ORDER` | `fill-first` 的账户顺序 | 空 |
 | `MAX_ACCOUNT_SWITCHES` | 非额度失败的换号次数上限 | `3` |
+| `HIGH_DEMAND_RETRIES` | 上游高负载（HTTP 503、协议错误码 14）时每个请求的重试次数上限 | `3` |
+| `HIGH_DEMAND_RETRY_DELAY` | 高负载重试前的基础等待秒数，实际等待在上下 20% 内随机浮动 | `3` |
 | `UPSTREAM_CHANNELS` | 生成请求的上游通道 | `playground` |
 | `MODEL_MAPPING` | 模型别名映射 | 空 |
 | `MODEL_CHANNELS` | 按模型指定上游通道 | 空 |
@@ -417,6 +419,8 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 - `ROUTING_STRATEGY`：账户轮询 `round-robin` 或粘性优先 `fill-first`
 - `ACCOUNT_ORDER`：逗号分隔的账户 ID，`fill-first` 依次使用并按此顺序预热，未列出的账户排在后面并按 ID 排序；保存后立即生效
 - `MAX_ACCOUNT_SWITCHES`：一个请求因上游 403、404、5xx、连接断开、首字超时等非额度失败换号的次数上限，`0` 为不换号，登录失效与额度失败不计入；保存后立即生效
+- `HIGH_DEMAND_RETRIES`：一个请求遇到上游高负载（HTTP 503、协议错误码 14，如 `This model is currently experiencing high demand`）时的重试次数上限；`0` 为不重试并原样返回上游错误。该重试单独计数、不占用 `MAX_ACCOUNT_SWITCHES`：`round-robin` 模式换号重试，`fill-first` 模式在同一账户重试；用尽后返回 HTTP 424 `Failed Dependency` 并提示重试了多少次后失败；保存后立即生效
+- `HIGH_DEMAND_RETRY_DELAY`：每次高负载重试前的基础等待秒数，实际等待在此基础上上下 20% 内随机浮动（避免重试与真实流量同时到达），`0` 为不等待；保存后立即生效
 - `UPSTREAM_CHANNELS`：`playground`、`build`（旧通道，上游已停用其生成），逗号分隔
 - `MODEL_MAPPING`：逗号分隔，每项以最后一个 `:` 分成别名与模型 ID；保存后立即生效
 - `MODEL_CHANNELS`：逗号分隔，每项以最后一个 `:` 分成模型 ID 与通道 `playground` 或 `build`；保存后立即生效

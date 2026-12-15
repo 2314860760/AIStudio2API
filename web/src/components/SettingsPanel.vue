@@ -104,6 +104,8 @@ const sections: {
       'routing_strategy',
       'account_order',
       'max_account_switches',
+      'high_demand_retries',
+      'high_demand_retry_delay',
       'max_quota_switches',
       'account_switch_interval',
     ],
@@ -1143,6 +1145,38 @@ async function saveConfig(): Promise<void> {
               <input
                 id="setting-max-account-switches"
                 v-model.number="form.max_account_switches"
+                :class="inputClass"
+                type="number"
+                min="0"
+              />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.highDemandRetries')"
+              control-id="setting-high-demand-retries"
+              :description="t('settings.highDemandRetriesHelp')"
+              effect="immediate"
+              :changed="changedFields.has('high_demand_retries')"
+              :env="environmentKey('high_demand_retries')"
+            >
+              <input
+                id="setting-high-demand-retries"
+                v-model.number="form.high_demand_retries"
+                :class="inputClass"
+                type="number"
+                min="0"
+              />
+            </SettingRow>
+            <SettingRow
+              :label="t('settings.highDemandRetryDelay')"
+              control-id="setting-high-demand-retry-delay"
+              :description="t('settings.highDemandRetryDelayHelp')"
+              effect="immediate"
+              :changed="changedFields.has('high_demand_retry_delay')"
+              :env="environmentKey('high_demand_retry_delay')"
+            >
+              <input
+                id="setting-high-demand-retry-delay"
+                v-model.number="form.high_demand_retry_delay"
                 :class="inputClass"
                 type="number"
                 min="0"

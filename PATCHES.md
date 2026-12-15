@@ -116,3 +116,36 @@ workflow 保持成功（避免失败邮件），冲突文件写进运行摘要�
 
 **冲突提醒**：冲突时会在本仓库开（或对已开的追加评论）一个带 `upstream-sync` 标签的 Issue，
 下一次同步成功时自动关闭。此前只写运行摘要且保持绿灯，导致冲突后静默停滞数天无人察觉。
+
+## 补丁 5：上游高负载自动重试
+
+**目的**：上游返回 HTTP 503、协议错误码 14（`This model is currently experiencing high demand`）时自动重试，
+不再把这类暂时性错误直接丢给客户端。
+
+**行为**
+
+- 由 `internal/aistudio/high_demand.go` 的 `HighDemandError` 识别：状态码 503 且协议错误码 14，
+  或状态码 503 且消息含 `high demand` / `overloaded`
+- 重试次数与等待时长由两个新设置控制，保存后立即生效：
+  - `HIGH_DEMAND_RETRIES`（默认 `3`，`0` 为不重试并按原样返回上游 503）
+  - `HIGH_DEMAND_RETRY_DELAY`（秒，默认 `3`，实际等待在基础时长上下 20% 随机浮动，`0` 为不等待）
+- 策略：`round-robin` 换号重试（遍历完所有账户后从头轮转）；`fill-first` 在同一账户重试
+- 该重试单独计数，**不占用** `MAX_ACCOUNT_SWITCHES`
+- 用尽后返回 HTTP 424 `Failed Dependency`，消息 `重试 N 次后失败：<上游原始错误>`；
+  额度用尽仍按 429 处理（走原有冷却与额度换号逻辑）
+
+**改动点**
+
+| 文件 | 位置 | 职责 |
+| --- | --- | --- |
+| `internal/aistudio/high_demand.go` | 新增 | 高负载错误识别 |
+| `internal/app/high_demand.go` | 新增 | 424 错误类型、±20% 抖动等待、重试判定 |
+| `internal/app/runtime.go` | `settleAttempt` / 重试循环 | 高负载分支：计数、换号或同号重试、等待、用尽后包装 424 |
+| `internal/config/config.go` | `Config` / `configFields` / `Default` | 两个新配置项 |
+| `internal/api/errors.go` | `publicReason` / `geminiErrorStatuses` | 424 的自定义原因与 Gemini 状态名 |
+| `internal/api/admin.go`、`internal/app/admin.go` | 设置结构体与 DTO | 前后端字段传递 |
+| `web/src/components/SettingsPanel.vue`、`web/src/types.ts`、`web/src/locales/*` | 设置页"容量"分区 | 两个数字输入框与 7 语言文案 |
+| `internal/i18n/messages/*.json(.gz)` | 服务端文案 | `重试 %d 次后失败`、`上游高负载，重试` |
+
+**合上游时注意**：`settleAttempt` 里新增的 `highDemand` 分支与末尾 `countSwitchFailure` 的条件
+（`&& !highDemand`）是冲突高发点；`attemptOutcome` 新增了 `highDemandWait` 字段。

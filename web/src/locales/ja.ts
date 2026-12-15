@@ -638,6 +638,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': 'アカウント切り替えの最短間隔',
   'settings.accountSwitchIntervalHelp':
     'リクエストがアカウントを切り替えるとき、次のアカウントは少なくともこの時間待ってから Google にリクエストを送り、数秒ですべてのアカウントを使い切るのを防ぎます',
+  'settings.highDemandRetries': '高負荷時の再試行回数',
+  'settings.highDemandRetriesHelp':
+    '上流が HTTP 503・プロトコルエラーコード 14（モデルの需要が高い）を返したときの 1 リクエストあたりの最大再試行回数。ラウンドロビンは別アカウントで、フィルファーストは同じアカウントで再試行します。0 で再試行なし、使い切ると HTTP 424 を返します',
+  'settings.highDemandRetryDelay': '再試行の待機秒数',
+  'settings.highDemandRetryDelayHelp':
+    '高負荷時の再試行前に待つ秒数。実際の待機はこの値を中心に ±20% の範囲でランダムに変動します。0 で待機なし',
   'settings.authPathAdd': 'パスを追加',
   'settings.authPathBrowse': '参照',
   'settings.authPathRemove': '{path} を削除',

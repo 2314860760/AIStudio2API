@@ -614,6 +614,12 @@ export const messages: Record<TranslationKey, string> = {
   'settings.accountSwitchInterval': '換號最短間隔',
   'settings.accountSwitchIntervalHelp':
     '一個請求換號時，下一個帳號至少等這麼久再向 Google 發出請求，避免幾秒內連續換遍帳號',
+  'settings.highDemandRetries': '高負載重試次數',
+  'settings.highDemandRetriesHelp':
+    '上游回傳 HTTP 503、協定錯誤碼 14（模型目前需求過高）時，一個請求最多重試幾次；輪詢模式換號重試，黏性模式在同一帳戶重試；0 表示不重試，重試用盡後回傳 HTTP 424',
+  'settings.highDemandRetryDelay': '重試等待秒數',
+  'settings.highDemandRetryDelayHelp':
+    '每次高負載重試前等待的秒數，實際等待在此基礎上上下 20% 隨機浮動，避免重試扎堆；0 表示不等待',
   'settings.authPathAdd': '新增路徑',
   'settings.authPathBrowse': '瀏覽選擇',
   'settings.authPathRemove': '移除 {path}',
