@@ -69,9 +69,9 @@ jobs:
             now=$(date -u -d '+8 hours' '+%Y-%m-%d %H:%M')
             body="定时同步上游时发生冲突，已自动放弃本次合并（未推送、未发版），自动更新会停在当前版本。冲突文件：${conflicted}。处理方式：本地执行 git sync-upstream，按 PATCHES.md 恢复补丁后推上来；下一次同步成功时本 Issue 会自动关闭。"
             if [ -n "$existing" ]; then
-              gh issue comment "$existing" --body "又一次合并冲突（${now} 北京时间）：${conflicted}" >/dev/null 2>&1 || true
+              gh issue comment "$existing" --body "又一次合并冲突（${now} 北京时间）：${conflicted}" >/dev/null 2>&1 || echo "::warning::追加冲突评论失败，请检查 Issue 功能与令牌权限"
             else
-              gh issue create --title "上游合并冲突，同步已暂停" --label upstream-sync --body "$body" >/dev/null 2>&1 || true
+              gh issue create --title "上游合并冲突，同步已暂停" --label upstream-sync --body "$body" >/dev/null 2>&1 || echo "::warning::创建冲突 Issue 失败（检查仓库是否开启 Issues 与 issues:write 权限）"
             fi
             {
               echo "## 上游合并冲突，本次跳过"
