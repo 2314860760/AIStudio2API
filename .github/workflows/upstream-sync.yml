@@ -86,6 +86,11 @@ jobs:
           fi
           if [ "$(git rev-parse HEAD)" = "$before" ]; then
             echo "上游没有新提交"
+            # 即使本次没有新提交，也可能是人工已合入冲突；同步成功后清理遗留提醒。
+            existing=$(gh issue list --label upstream-sync --state open --json number --jq '.[0].number' 2>/dev/null || true)
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "已确认本地下游与上游同步，无待处理冲突。" >/dev/null 2>&1 || echo "::warning::关闭已解决的同步 Issue 失败，请检查 Issues 权限"
+            fi
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
