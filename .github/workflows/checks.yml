@@ -59,7 +59,13 @@ jobs:
         run: |
           mkdir -p internal/webui/dist && : > internal/webui/dist/index.html
           go vet -mod=readonly -trimpath ./...
-          go test -mod=readonly -trimpath -vet=off ./cmd/... ./internal/...
+          set -o pipefail
+          if ! go test -mod=readonly -trimpath -vet=off ./cmd/... ./internal/... 2>&1 | tee "$RUNNER_TEMP/go-test.log"; then
+            awk '/^--- FAIL: Test/ {print "::error::" $3}
+                 /^FAIL[[:space:]]+github.com\// {print "::error::" $2}
+                 /^[^ ]+_test.go:[0-9]+:/ {print "::error::" $1}' "$RUNNER_TEMP/go-test.log"
+            exit 1
+          fi
 
   go-windows:
     runs-on: ubuntu-24.04
