@@ -145,7 +145,7 @@ workflow 保持成功（避免失败邮件），冲突文件写进运行摘要�
 | `internal/api/errors.go` | `publicReason` / `geminiErrorStatuses` | 424 的自定义原因与 Gemini 状态名 |
 | `internal/api/admin.go`、`internal/app/admin.go` | 设置结构体与 DTO | 前后端字段传递 |
 | `web/src/components/SettingsPanel.vue`、`web/src/types.ts`、`web/src/locales/*` | 设置页"容量"分区 | 两个数字输入框与 7 语言文案 |
-| `internal/i18n/messages/*.json(.gz)` | 服务端文案 | `重试 %d 次后失败`、`上游高负载，重试` |
+| `internal/i18n/messages/*.json` | 服务端文案（直接嵌入 JSON，不再提交 gzip） | `重试 %d 次后失败`、`上游高负载，重试` |
 
 **合上游时注意**：`settleAttempt` 里新增的 `highDemand` 分支与末尾 `countSwitchFailure` 的条件
 （`&& !highDemand`）是冲突高发点；`attemptOutcome` 新增了 `highDemandWait` 字段。

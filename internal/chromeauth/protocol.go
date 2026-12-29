@@ -31,10 +31,14 @@ import (
 // ErrCredentialsRejected 表示上游已拒绝保存的 Chrome 续签材料
 var ErrCredentialsRejected = errors.New("Chrome OAuth 续签材料失效")
 
+// multiloginStatusError 返回 OAuthMultilogin 失败响应的错误，拒绝续签材料时带 ErrCredentialsRejected，服务暂时出错时带 aistudio.ErrSignInUnavailable
 func multiloginStatusError(phase string, statusCode int, status string) error {
 	err := fmt.Errorf("OAuthMultilogin %s 阶段失败 HTTP %d status %s", phase, statusCode, status)
 	if status == "INVALID_TOKENS" {
 		return errors.Join(ErrCredentialsRejected, err)
+	}
+	if statusCode == http.StatusTooManyRequests || statusCode >= http.StatusInternalServerError {
+		return errors.Join(aistudio.ErrSignInUnavailable, err)
 	}
 	return err
 }
@@ -117,15 +121,27 @@ type chromeIdentity struct {
 	acceptLanguage string
 }
 
-// readChromeIdentity 读取 Last Version 主版本与 profile 语言，构造对应 Chrome 的 UA 与 Accept-Language
-func readChromeIdentity(chromeRoot string, profile string) (chromeIdentity, error) {
+func readChromeMajor(chromeRoot string) (string, error) {
 	version, err := os.ReadFile(filepath.Join(chromeRoot, "Last Version"))
 	if err != nil {
-		return chromeIdentity{}, fmt.Errorf("读取 Chrome 版本: %w", err)
+		return "", fmt.Errorf("读取 Chrome 版本: %w", err)
 	}
 	major, _, _ := strings.Cut(strings.TrimSpace(string(version)), ".")
+	return major, nil
+}
+
+func chromeUserAgent(major string) string {
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36"
+}
+
+// readChromeIdentity 读取 Last Version 主版本与 profile 语言，构造对应 Chrome 的 UA 与 Accept-Language
+func readChromeIdentity(chromeRoot string, profile string) (chromeIdentity, error) {
+	major, err := readChromeMajor(chromeRoot)
+	if err != nil {
+		return chromeIdentity{}, err
+	}
 	return chromeIdentity{
-		userAgent:      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36",
+		userAgent:      chromeUserAgent(major),
 		acceptLanguage: acceptLanguageHeader(profileLanguages(chromeRoot, profile)),
 	}, nil
 }
@@ -193,17 +209,19 @@ func acceptLanguageHeader(languages string) string {
 
 // fetchGoogleCookies 用 refresh token 经 OAuthMultilogin 换取 Google Cookie
 // wrappedKey 为空时走无绑定 bearer 流程；非空时走 DBSC 挑战签名与 HPKE 解密，并返回 google.com 的 DBSC 会话登记
+// 途中连接断开时从头再执行一次，重新取得挑战并签名
 func fetchGoogleCookies(ctx context.Context, identity chromeIdentity, gaiaID string, token string, wrappedKey []byte, proxyURL string) ([]multiloginCookie, *aistudio.BoundSession, error) {
-	client, err := newOAuthClient(proxyURL, chromeIdle)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer client.CloseIdleConnections()
-	if len(wrappedKey) == 0 {
-		cookies, err := fetchBearerCookies(ctx, client, identity, gaiaID, token)
-		return cookies, nil, err
-	}
-	return fetchBoundCookies(ctx, client, identity, gaiaID, token, wrappedKey)
+	var cookies []multiloginCookie
+	var bound *aistudio.BoundSession
+	err := withReconnect(ctx, proxyURL, chromeIdle, func(client *http.Client) (err error) {
+		if len(wrappedKey) == 0 {
+			cookies, err = fetchBearerCookies(ctx, client, identity, gaiaID, token)
+			return err
+		}
+		cookies, bound, err = fetchBoundCookies(ctx, client, identity, gaiaID, token, wrappedKey)
+		return err
+	})
+	return cookies, bound, err
 }
 
 // fetchBearerCookies 为没有设备绑定的 token 请求一次 OAuthMultilogin，返回明文 Cookie
@@ -321,7 +339,7 @@ func requestMultilogin(ctx context.Context, client *http.Client, identity chrome
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
-		return response.StatusCode, multiloginResponse{}, fmt.Errorf("读取 OAuthMultilogin 响应: %w", err)
+		return response.StatusCode, multiloginResponse{}, fmt.Errorf("读取 OAuthMultilogin 响应: %w", &url.Error{Op: "Post", URL: multiloginURL, Err: err})
 	}
 	body = bytes.TrimSpace(body)
 	if bytes.HasPrefix(body, []byte(")]}'")) {

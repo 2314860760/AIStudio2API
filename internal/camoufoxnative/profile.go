@@ -497,22 +497,13 @@ const profilePrefix = "aistudio-camoufox-"
 
 const loginTempDirPrefix = "aistudio2api-account-login-"
 
-// legacyLoginTempDirStaleAge 为无锁登录临时目录被判定为遗留的最短闲置时长
-const legacyLoginTempDirStaleAge = time.Hour
-
 const profileLockName = ".aistudio2api-profile.lock"
 
 // CreateLoginTempDir 创建带进程锁的隔离登录临时目录，返回目录路径与清理函数；异常退出后由 RemoveStaleProfiles 清理
 func CreateLoginTempDir() (string, func() error, error) {
-	dir, err := os.MkdirTemp("", loginTempDirPrefix+"*")
+	dir, lock, err := createLockedTempDir(loginTempDirPrefix)
 	if err != nil {
 		return "", nil, fmt.Errorf("创建隔离登录目录: %w", err)
-	}
-	lock := flock.New(filepath.Join(dir, profileLockName))
-	locked, err := lock.TryLock()
-	if err != nil || !locked {
-		_ = os.RemoveAll(dir)
-		return "", nil, errors.Join(fmt.Errorf("锁定隔离登录目录"), err)
 	}
 	return dir, func() error {
 		return removeProfile(dir, lock)
@@ -520,22 +511,38 @@ func CreateLoginTempDir() (string, func() error, error) {
 }
 
 func createProfile() (string, *flock.Flock, error) {
-	profile, err := os.MkdirTemp("", profilePrefix+"*")
+	profile, lock, err := createLockedTempDir(profilePrefix)
 	if err != nil {
 		return "", nil, fmt.Errorf("创建 Camoufox profile: %w", err)
-	}
-	lock := flock.New(filepath.Join(profile, profileLockName))
-	locked, err := lock.TryLock()
-	if err != nil || !locked {
-		_ = os.RemoveAll(profile)
-		return "", nil, errors.Join(fmt.Errorf("锁定 Camoufox profile"), err)
 	}
 	return profile, lock, nil
 }
 
+// createLockedTempDir 新建名称以 prefix 开头的临时目录并锁定；上锁前被另一个进程的 RemoveStaleProfiles 当作遗留目录锁走时换一个目录
+func createLockedTempDir(prefix string) (string, *flock.Flock, error) {
+	for {
+		dir, err := os.MkdirTemp("", prefix+"*")
+		if err != nil {
+			return "", nil, err
+		}
+		lock := flock.New(filepath.Join(dir, profileLockName))
+		locked, err := lock.TryLock()
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return "", nil, fmt.Errorf("锁定 %s: %w", dir, err)
+		}
+		if locked {
+			return dir, lock, nil
+		}
+	}
+}
+
+// profileRemoveTimeout 是文件仍被占用时重试删除 profile 的时长
+const profileRemoveTimeout = 2 * time.Second
+
 // removeProfile 先删除目录内除锁文件外的全部内容，确认清理成功后再释放并删除锁文件与目录，防止 Windows 文件占用报错时先删锁文件造成遗留僵尸目录
 func removeProfile(profile string, lock *flock.Flock) error {
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(profileRemoveTimeout)
 	for {
 		entries, err := os.ReadDir(profile)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -595,8 +602,6 @@ func RemoveStaleProfiles() (int, error) {
 		return 0, fmt.Errorf("读取临时目录: %w", err)
 	}
 	stale := map[string]*flock.Flock{}
-	var legacyLoginDirs []string
-	now := time.Now()
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			continue
@@ -610,9 +615,6 @@ func RemoveStaleProfiles() (int, error) {
 		profile := filepath.Join(root, name)
 		lockPath := filepath.Join(profile, profileLockName)
 		if _, err := os.Stat(lockPath); err != nil {
-			if isLoginDir && errors.Is(err, fs.ErrNotExist) && isLegacyStaleLoginTempDir(profile, name, entry, now) {
-				legacyLoginDirs = append(legacyLoginDirs, profile)
-			}
 			continue
 		}
 		lock := flock.New(lockPath)
@@ -620,12 +622,10 @@ func RemoveStaleProfiles() (int, error) {
 			stale[profile] = lock
 		}
 	}
-	if len(stale) == 0 && len(legacyLoginDirs) == 0 {
+	if len(stale) == 0 {
 		return 0, nil
 	}
-	if len(stale) > 0 {
-		err = endProfileProcesses(stale)
-	}
+	err = endProfileProcesses(stale)
 	removed := 0
 	for profile, lock := range stale {
 		if removeErr := removeProfile(profile, lock); removeErr != nil {
@@ -634,47 +634,7 @@ func RemoveStaleProfiles() (int, error) {
 		}
 		removed++
 	}
-	for _, dir := range legacyLoginDirs {
-		if removeErr := os.RemoveAll(dir); removeErr != nil {
-			err = errors.Join(err, fmt.Errorf("删除遗留隔离登录目录 %s: %w", dir, removeErr))
-			continue
-		}
-		removed++
-	}
 	return removed, err
-}
-
-// isLegacyStaleLoginTempDir 识别无锁隔离登录遗留目录：纯数字后缀、闲置满 1 小时且为空或仅含指纹文件
-func isLegacyStaleLoginTempDir(dir, name string, entry fs.DirEntry, now time.Time) bool {
-	suffix := strings.TrimPrefix(name, loginTempDirPrefix)
-	if suffix == "" {
-		return false
-	}
-	for i := 0; i < len(suffix); i++ {
-		if suffix[i] < '0' || suffix[i] > '9' {
-			return false
-		}
-	}
-	info, err := entry.Info()
-	if err != nil || now.Sub(info.ModTime()) < legacyLoginTempDirStaleAge {
-		return false
-	}
-	children, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, child := range children {
-		if child.IsDir() || child.Type()&fs.ModeSymlink != 0 {
-			return false
-		}
-		childName := child.Name()
-		isFingerprint := childName == "camoufox-fingerprint.json"
-		isFingerprintTmp := strings.HasPrefix(childName, ".camoufox-fingerprint.json-") && strings.HasSuffix(childName, ".tmp")
-		if !isFingerprint && !isFingerprintTmp {
-			return false
-		}
-	}
-	return true
 }
 
 // endProfileProcesses 结束命令行以 -profile 指向 profiles 中目录的进程及其全部子孙进程

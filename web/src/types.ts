@@ -54,6 +54,8 @@ export interface Account {
   // device_bound_session 表示账户为设备绑定会话且缺少续签材料，约 2 小时内失效
   // 判定依据含 __Secure-1PSIDRTS、DBSC 载荷长度的 1PSIDTS/3PSIDTS 或绑定标记
   device_bound_session?: boolean
+  // login_expiring 表示账户仍可使用，但 Google 已拒绝续签材料，当前登录到期后需要重新登录
+  login_expiring?: boolean
   // migrated_models 是账户目录中被 Google 迁移到任务接口的模型 ID
   migrated_models?: string[]
   // callable_models 是账户按选号的同一判定可以调用的模型 ID，不看账户的启用、状态与冷却
@@ -212,6 +214,7 @@ export interface ServiceStatus {
   accounts: AccountCounters
   camoufox: PreparationStatus
   chrome_import: boolean
+  android: boolean
   transition?: ServiceTransition
   transition_since?: string
   time: string
@@ -408,7 +411,7 @@ export type UpstreamChannel = 'playground' | 'build' | 'assistant'
 export interface Cooldown {
   account_id: string
   account_label: string
-  channel: UpstreamChannel
+  channel: UpstreamChannel | 'search'
   model_id: string
   scope: string
   until: string
@@ -440,6 +443,44 @@ export interface FirstEventLatency {
 }
 
 // PathListing 是路径选择器当前位置的内容，path 为空表示文件系统根列表
+// CamoufoxInstallation 是本机识别到的一个 Camoufox
+export interface CamoufoxInstallation {
+  path: string
+  dir: string
+  version: string
+  source: string
+  builtin: boolean
+  same_major: boolean
+  firefox_major: number
+  warning?: string
+  unavailable_features?: string[]
+}
+
+// CamoufoxLocalReport 对应 GET /api/camoufox/local
+export interface CamoufoxLocalReport {
+  builtin_version: string
+  firefox_major: number
+  installations: CamoufoxInstallation[]
+}
+
+// CamoufoxRelease 是可下载的一个 Camoufox 版本标签
+export interface CamoufoxRelease {
+  tag: string
+  version: string
+  builtin: boolean
+  same_major: boolean
+  firefox_major: number
+  has_asset: boolean
+  installed: boolean
+}
+
+// CamoufoxVersionReport 对应 GET /api/camoufox/versions
+export interface CamoufoxVersionReport {
+  builtin_version: string
+  firefox_major: number
+  versions: CamoufoxRelease[]
+}
+
 export interface PathListing {
   path: string
   parent: string
@@ -513,12 +554,21 @@ export interface ServiceConfig {
   account_order: string
   upstream_channels: UpstreamChannel[]
   model_mapping: string
+  model_groups: string
   model_channels: string
   model_accounts: string
   api_key_accounts: string
   waa_backend: 'camoufox' | 'spidermonkey'
   camoufox_headed: boolean
   camoufox_browser_mode: 'isolated' | 'shared'
+  // camoufox_path 与 camoufox_version 都为空时使用内置版本，填了路径以路径为准
+  camoufox_path: string
+  camoufox_version: string
+  camoufox_builtin_version: string
+  camoufox_firefox_major: number
+  camoufox_active_version: string
+  camoufox_version_warning: string
+  camoufox_unavailable_features?: string[]
   camoufox_display_available: boolean
   media_output: 'inline' | 'url'
   media_base_url: string
@@ -597,6 +647,46 @@ export interface UsagePair extends UsageStats {
   model: string
 }
 
+export interface QuotaModelSummary {
+  id: string
+  avg_day_ok: number
+  avg_day_in_tokens: number
+  recent_hour_ok: number
+  today_ok: number
+  today_in_tokens: number
+}
+
+// QuotaLimit 是一个账户撞到一个模型每日限额的观测，同一账户每个配额日一条
+export interface QuotaLimit {
+  account: string
+  model: string
+  time: string
+  // tier 是撞限时账户的权益档位，没有记录档位的请求没有此项
+  tier?: string
+  // requests 是报文写明的每日次数上限
+  requests?: number
+  // input_tokens 是撞到每日 Token 上限当日的输入 Token 用量
+  input_tokens?: number
+  // old 表示这是估算窗口之外、该账户自己最近一次的记录
+  old?: boolean
+}
+
+export interface QuotaReport {
+  today_qday: string
+  quota_start: string
+  next_reset: string
+  models: QuotaModelSummary[]
+  limits: QuotaLimit[]
+  searches: QuotaSearchUsage[]
+}
+
+// QuotaSearchUsage 是一个账户今日声明了 Google 搜索的成功次数，limit 是上游报出的每日上限，没有撞过时为 0
+interface QuotaSearchUsage {
+  account: string
+  requests: number
+  limit: number
+}
+
 interface UsageSeries {
   key: string
   other?: boolean
@@ -626,6 +716,7 @@ export interface UsageReport {
 
 interface RequestAttempt {
   account: string
+  model?: string
   channel: string
   error: string
   duration_ms: number
@@ -645,6 +736,8 @@ export interface UsageRecord {
   protocol: string
   path: string
   model: string
+  // model_group 是请求所用的模型组名，model 为实际回答的成员
+  model_group?: string
   account: string
   channel: string
   api_key: string
@@ -705,6 +798,16 @@ export interface PromptSummary {
   turns?: number
   // tokens 是保存时整段对话的 token 数，没有记录时缺省
   tokens?: number
+}
+
+// GeneratedImage 是保存的对话中由模型生成的一张图片，size 为删除后释放的字节数
+export interface GeneratedImage {
+  id: string
+  mime_type: string
+  size: number
+  created_at: string
+  prompt_id: string
+  prompt_title: string
 }
 
 export interface PromptInput<T> {

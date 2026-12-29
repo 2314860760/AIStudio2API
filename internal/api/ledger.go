@@ -32,6 +32,7 @@ type RequestLedger interface {
 	SaveBody(RequestBody)
 	Usage(context.Context, UsageQuery) (UsageReport, error)
 	UsagePairs(context.Context, UsageQuery) ([]UsagePair, error)
+	Quotas(context.Context, time.Time) (QuotaReport, error)
 	Records(context.Context, UsageRecordQuery) (UsageRecordPage, error)
 	ExportRecords(context.Context, UsageRecordQuery, io.Writer) error
 	RequestBody(context.Context, string) (RequestBody, error)
@@ -146,7 +147,10 @@ type UsageReport struct {
 
 // RequestAttempt 记录一次未成功的上游尝试
 type RequestAttempt struct {
-	Account    string `json:"account"`
+	Account string `json:"account"`
+	// Tier 是尝试时账户的权益档位
+	Tier       string `json:"tier,omitempty"`
+	Model      string `json:"model,omitempty"`
 	Channel    string `json:"channel"`
 	Error      string `json:"error"`
 	DurationMS int64  `json:"duration_ms"`
@@ -158,9 +162,12 @@ type RequestAttempt struct {
 // UpstreamCall 记录一次实际发往上游的生成调用
 type UpstreamCall struct {
 	Account     string `json:"account"`
+	Model       string `json:"model,omitempty"`
 	Channel     string `json:"channel"`
 	State       string `json:"state,omitempty"`
 	RateLimited bool   `json:"rate_limited,omitempty"`
+	// Search 表示调用声明了 Google 搜索工具
+	Search bool `json:"search,omitempty"`
 }
 
 // FirstEventLatency 是一个模型与通道近期原请求首事件等待的 p95 与样本数
@@ -219,6 +226,7 @@ type UsageRecord struct {
 	Protocol               string           `json:"protocol"`
 	Path                   string           `json:"path"`
 	Model                  string           `json:"model"`
+	ModelGroup             string           `json:"model_group,omitempty"`
 	Account                string           `json:"account"`
 	Channel                string           `json:"channel"`
 	APIKey                 string           `json:"api_key"`
@@ -265,9 +273,59 @@ type RequestBody struct {
 	ResponseSize int64     `json:"response_size"`
 }
 
+// QuotaReport 是按太平洋配额日汇总的各模型用量、每日限额观测与当日搜索次数
+type QuotaReport struct {
+	TodayQDay  string              `json:"today_qday"`
+	QuotaStart time.Time           `json:"quota_start"`
+	NextReset  time.Time           `json:"next_reset"`
+	Models     []QuotaModelSummary `json:"models"`
+	Limits     []QuotaLimit        `json:"limits"`
+	Searches   []QuotaSearchUsage  `json:"searches"`
+}
+
+// QuotaSearchUsage 是一个账号在当前配额日声明了 Google 搜索的上游成功调用次数，每次都计入上游的每日搜索限额
+// Limit 是历史撞限报文给出的每日搜索限额，没有撞过时为 0
+type QuotaSearchUsage struct {
+	Account  string `json:"account"`
+	Requests int64  `json:"requests"`
+	Limit    int64  `json:"limit"`
+}
+
+// QuotaModelSummary 是一个模型的历史用量、最近一小时用量与当日用量，只计成功的生成请求
+type QuotaModelSummary struct {
+	ID             string `json:"id"`
+	ActiveDays     int    `json:"active_days"`
+	TPDDays        int    `json:"tpd_days"`
+	TotalOK        int64  `json:"total_ok"`
+	TotalInTokens  int64  `json:"total_in_tokens"`
+	AvgDayOK       int64  `json:"avg_day_ok"`
+	AvgDayInTokens int64  `json:"avg_day_in_tokens"`
+	RecentHourOK   int64  `json:"recent_hour_ok"`
+	RecentHourIn   int64  `json:"recent_hour_in"`
+	TodayOK        int64  `json:"today_ok"`
+	TodayInTokens  int64  `json:"today_in_tokens"`
+}
+
+// QuotaLimit 是一个账号在一个配额日撞到一个模型每日限额的观测
+type QuotaLimit struct {
+	Account string `json:"account"`
+	Model   string `json:"model"`
+	// Time 是当日最后一次撞限的时刻
+	Time time.Time `json:"time"`
+	// Tier 是撞限时账号的权益档位，没有记录档位的请求为空
+	Tier string `json:"tier,omitempty"`
+	// Requests 是报文写明的每日次数上限，没有撞到次数上限时为 0
+	Requests int64 `json:"requests,omitempty"`
+	// InputTokens 是撞到每日 Token 上限当日的输入 Token 用量，没有撞到 Token 上限时为 0
+	InputTokens int64 `json:"input_tokens,omitempty"`
+	// Old 表示这是估算窗口之外、该账号自己最近一次的记录
+	Old bool `json:"old,omitempty"`
+}
+
 func (s *server) registerLedger(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/usage", s.handleUsage)
 	mux.HandleFunc("GET /api/usage/pairs", s.handleUsagePairs)
+	mux.HandleFunc("GET /api/usage/quotas", s.handleUsageQuotas)
 	mux.HandleFunc("GET /api/usage/records", s.handleUsageRecords)
 	mux.HandleFunc("GET /api/usage/records.csv", s.handleUsageExport)
 	mux.HandleFunc("GET /api/requests/{id}/body", s.handleRequestBody)
@@ -376,6 +434,15 @@ func (s *server) handleUsagePairs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string][]UsagePair{"pairs": pairs})
+}
+
+func (s *server) handleUsageQuotas(w http.ResponseWriter, r *http.Request) {
+	report, err := s.config.Ledger.Quotas(r.Context(), time.Now())
+	if err != nil {
+		writeAdminError(w, statusFromError(err), "usage_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 func parseUsageRecordQuery(r *http.Request) (UsageRecordQuery, error) {

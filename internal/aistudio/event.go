@@ -50,16 +50,6 @@ func NewFrameDecoder() *FrameDecoder {
 	return &FrameDecoder{}
 }
 
-// Decode 解码一条 repeated 流帧
-func (d *FrameDecoder) Decode(raw json.RawMessage) ([]Event, error) {
-	if !json.Valid(raw) {
-		d.frames++
-		d.lastFrame = raw
-		return nil, withMethod(&ProtocolEvidenceError{Path: "$[0][]", Detail: "期望数组", Raw: cloneEvidence(raw, raw)}, "GenerateContent")
-	}
-	return d.decodeValid(raw)
-}
-
 // decodeValid 解码已确认合法的 JSON 流帧，见 docs/protocol.md「增量流、思考、usage、来源与错误」
 // 帧槽位：0 candidates、1 promptFeedback、2 usage、4 generation 标识、7 turnToken
 // 候选槽位：0 content、1 finishReason、3 finishMessage、4 safetyRatings、
@@ -511,12 +501,9 @@ func decodeCitations(raw json.RawMessage, evidence json.RawMessage) ([]Citation,
 		if err != nil {
 			return nil, withMethod(err, "GenerateContent")
 		}
-		title := ""
-		if titleRaw := rawAt(entry, 3); !isJSONNull(titleRaw) {
-			title, err = rawString(titleRaw, path+"[3]", evidence)
-			if err != nil {
-				return nil, withMethod(err, "GenerateContent")
-			}
+		title, err := optionalStringField(entry, 3, path, evidence)
+		if err != nil {
+			return nil, withMethod(err, "GenerateContent")
 		}
 		citations = append(citations, Citation{URL: url, Title: title})
 	}
@@ -550,26 +537,17 @@ func decodeUsage(raw json.RawMessage, evidence json.RawMessage) (Usage, bool, er
 	if err != nil {
 		return Usage{}, false, withMethod(err, "GenerateContent")
 	}
-	cached := int64(0)
-	if cachedRaw := rawAt(values, 3); !isJSONNull(cachedRaw) {
-		cached, err = rawInt64(cachedRaw, "$[0][][2][3]", raw)
-		if err != nil {
-			return Usage{}, false, withMethod(err, "GenerateContent")
-		}
+	cached, err := optionalIntField(values, 3, "$[0][][2]", raw)
+	if err != nil {
+		return Usage{}, false, withMethod(err, "GenerateContent")
 	}
 	reasoning := int64(0)
-	toolTokens := int64(0)
-	if toolRaw := rawAt(values, 7); !isJSONNull(toolRaw) {
-		toolTokens, err = rawInt64(toolRaw, "$[0][][2][7]", raw)
-		if err != nil {
-			return Usage{}, false, withMethod(err, "GenerateContent")
-		}
+	toolTokens, err := optionalIntField(values, 7, "$[0][][2]", raw)
+	if err != nil {
+		return Usage{}, false, withMethod(err, "GenerateContent")
 	}
-	if reasoningRaw := rawAt(values, 9); !isJSONNull(reasoningRaw) {
-		reasoning, err = rawInt64(reasoningRaw, "$[0][][2][9]", raw)
-		if err != nil {
-			return Usage{}, false, withMethod(err, "GenerateContent")
-		}
+	if reasoning, err = optionalIntField(values, 9, "$[0][][2]", raw); err != nil {
+		return Usage{}, false, withMethod(err, "GenerateContent")
 	}
 	usage := Usage{
 		InputTokens: input, CachedTokens: cached, OutputTokens: output, ReasoningTokens: reasoning,
@@ -580,7 +558,7 @@ func decodeUsage(raw json.RawMessage, evidence json.RawMessage) (Usage, bool, er
 		if target == nil {
 			continue
 		}
-		if *target, err = decodeModalityTokenCounts(rawAt(values, index+4), usageDetailPaths[index], raw); err != nil {
+		if *target, err = decodeModalityTokenCounts(rawAt(values, index+4), usageDetailPaths[index], raw, modalityNames); err != nil {
 			return Usage{}, false, withMethod(err, "GenerateContent")
 		}
 	}
@@ -602,11 +580,14 @@ func evidenceAt(err error, path string) error {
 	return err
 }
 
-// modalityNames 是 ModalityTokenCount.modality 的枚举名
+// modalityNames 是 GenerateContent 与 CountTokens 用量中 ModalityTokenCount.modality 的枚举名
 var modalityNames = map[int64]string{0: "MODALITY_UNSPECIFIED", 1: "TEXT", 2: "IMAGE", 3: "VIDEO", 4: "AUDIO", 5: "DOCUMENT"}
 
-// decodeModalityTokenCounts 解码 repeated ModalityTokenCount 的 [modality, token_count] 数组，字段为空时返回 nil
-func decodeModalityTokenCounts(raw json.RawMessage, path string, evidence json.RawMessage) ([]ModalityTokenCount, error) {
+// interactionModalityNames 是 Interaction 用量按模态明细的枚举名，音频与视频的编号与 modalityNames 相反
+var interactionModalityNames = map[int64]string{0: "MODALITY_UNSPECIFIED", 1: "TEXT", 2: "IMAGE", 3: "AUDIO", 4: "VIDEO", 5: "DOCUMENT"}
+
+// decodeModalityTokenCounts 按 names 解码 repeated ModalityTokenCount 的 [modality, token_count] 数组，字段为空时返回 nil
+func decodeModalityTokenCounts(raw json.RawMessage, path string, evidence json.RawMessage, names map[int64]string) ([]ModalityTokenCount, error) {
 	if isJSONNull(raw) {
 		return nil, nil
 	}
@@ -633,7 +614,7 @@ func decodeModalityTokenCounts(raw json.RawMessage, path string, evidence json.R
 				return nil, evidenceAt(err, fmt.Sprintf("%s[%d][1]", path, index))
 			}
 		}
-		name, ok := modalityNames[code]
+		name, ok := names[code]
 		if !ok {
 			return nil, &ProtocolEvidenceError{Path: fmt.Sprintf("%s[%d][0]", path, index), Detail: fmt.Sprintf("未识别的 modality %d", code), Raw: evidence}
 		}

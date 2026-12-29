@@ -96,6 +96,8 @@ type BidiSession struct {
 	offset                 int64
 	sendMu                 sync.Mutex
 	latestResumptionToken  string
+	functionNamesToWire    map[string]string
+	functionNamesToOrig    map[string]string
 	qualificationPending   int
 	qualificationCheckedAt time.Time
 	qualificationLastAt    time.Time
@@ -378,13 +380,7 @@ func (s *BidiSession) SendMedia(ctx context.Context, mimeType string, data []byt
 // Interactions Live 会话自动语音检测时补发静音让上游处理已发送的音频，手动检测时不发送
 func (s *BidiSession) SendMediaEnd(ctx context.Context) error {
 	if s.interaction {
-		s.heldMu.Lock()
-		defer s.heldMu.Unlock()
-		messages, err := s.interactionActivityMessages("stream_end", "", nil)
-		if err != nil || len(messages) == 0 {
-			return err
-		}
-		return s.enqueueMessages(ctx, messages, false)
+		return s.sendInteractionActivity(ctx, "stream_end")
 	}
 	body, proofAt, binding, err := s.liveFrame(EncodeBidiMediaEndRequest, func() ([]byte, int, string, error) {
 		return encodeBuildBidiMessage(buildLivePath, map[string]any{"realtimeInput": map[string]any{"audioStreamEnd": true}})
@@ -393,6 +389,17 @@ func (s *BidiSession) SendMediaEnd(ctx context.Context) error {
 		return err
 	}
 	return s.sendProtected(ctx, body, proofAt, binding, "", false, true)
+}
+
+// sendInteractionActivity 把活动信号换算成 Interactions Live 消息后排队发送，不需要发送时直接返回
+func (s *BidiSession) sendInteractionActivity(ctx context.Context, activity string) error {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	messages, err := s.interactionActivityMessages(activity, "", nil)
+	if err != nil || len(messages) == 0 {
+		return err
+	}
+	return s.enqueueMessages(ctx, messages, false)
 }
 
 // SendActivityStart 发送手动活动开始信号并等待前序帧送达
@@ -413,13 +420,7 @@ func (s *BidiSession) SendActivityStart(ctx context.Context) error {
 // SendActivityEnd 发送手动活动结束信号并等待前序媒体帧送达
 func (s *BidiSession) SendActivityEnd(ctx context.Context) error {
 	if s.interaction {
-		s.heldMu.Lock()
-		defer s.heldMu.Unlock()
-		messages, err := s.interactionActivityMessages("activity_end", "", nil)
-		if err != nil || len(messages) == 0 {
-			return err
-		}
-		return s.enqueueMessages(ctx, messages, false)
+		return s.sendInteractionActivity(ctx, "activity_end")
 	}
 	body, proofAt, binding, err := s.liveFrame(EncodeBidiActivityEndRequest, func() ([]byte, int, string, error) {
 		return encodeBuildBidiMessage(buildLivePath, map[string]any{"realtimeInput": map[string]any{"activityEnd": map[string]any{}}})
@@ -432,15 +433,18 @@ func (s *BidiSession) SendActivityEnd(ctx context.Context) error {
 
 // SendToolResponses 发送官网函数响应帧
 func (s *BidiSession) SendToolResponses(ctx context.Context, results []FunctionResult) error {
+	s.stateMu.Lock()
+	toWire := s.functionNamesToWire
+	s.stateMu.Unlock()
 	if s.interaction {
-		messages, err := encodeInteractionBidiToolResponses(results)
+		messages, err := encodeInteractionBidiToolResponsesWithNames(results, toWire)
 		if err != nil {
 			return err
 		}
 		return s.enqueueMessages(ctx, messages, false)
 	}
 	body, proofAt, binding, err := s.liveFrame(
-		func() ([]byte, int, string, error) { return EncodeBidiToolResponseRequest(results) },
+		func() ([]byte, int, string, error) { return encodeBidiToolResponseRequestWithNames(results, toWire) },
 		func() ([]byte, int, string, error) { return encodeBuildLiveToolResponses(results) },
 	)
 	if err != nil {
@@ -510,7 +514,14 @@ func (s *BidiSession) SendContextUpdate(ctx context.Context, update BidiContextU
 	if err != nil {
 		return err
 	}
-	return s.sendProtected(ctx, body, proofAt, binding, "", false, true)
+	err = s.sendProtected(ctx, body, proofAt, binding, "", false, true)
+	if err == nil && update.UpdateTools {
+		toWire, toOrig := buildFunctionNameMap(update.Tools)
+		s.stateMu.Lock()
+		s.functionNamesToWire, s.functionNamesToOrig = toWire, toOrig
+		s.stateMu.Unlock()
+	}
+	return err
 }
 
 // Close 取消网络读取并等待账户租约释放
@@ -597,6 +608,7 @@ func (t *WorkerProtectedTransport) OpenBidiProtected(
 	requestCtx, cancel := context.WithCancel(ctx)
 	setupCtx, cancelSetup := context.WithTimeout(ctx, time.Duration(t.setupTimeout.Load()))
 	defer cancelSetup()
+	toWire, toOrig := buildFunctionNameMap(request.Tools)
 	session := &BidiSession{
 		ctx: requestCtx, cancel: cancel, lease: lease, release: release, worker: worker, client: client,
 		headers: webChannelHeaders(protocolHeaders), model: strings.TrimPrefix(strings.TrimSpace(request.Model), "models/"),
@@ -606,6 +618,7 @@ func (t *WorkerProtectedTransport) OpenBidiProtected(
 		holdAudio:           request.interaction && request.ActivityHandling == 2,
 		modelAccessObserver: request.ObserveModelAccessChange,
 		accountID:           lease.Account().ID, rid: newWebChannelRID(), latestResumptionToken: strings.TrimSpace(request.SessionToken),
+		functionNamesToWire: toWire, functionNamesToOrig: toOrig,
 		events: make(chan BidiEvent, 32), wireEvents: make(chan BidiEvent, 32),
 		forwarding: make(chan bool, 1), forwardDone: make(chan struct{}), done: make(chan struct{}),
 	}
@@ -622,7 +635,7 @@ func (t *WorkerProtectedTransport) OpenBidiProtected(
 	}
 	var settle func(string, bool)
 	if err == nil {
-		settle = beginUpstreamCall(ctx, lease.Account().Config.Label, string(lease.Channel()))
+		settle = beginUpstreamCall(ctx, lease, session.model)
 		err = session.postBatch(setupCtx, []bidiOutgoing{{payload: prepared.Payload()}})
 	}
 	if err == nil {
@@ -690,12 +703,46 @@ func (s *BidiSession) disableEventForwarding() {
 }
 
 func (s *BidiSession) forwardEvent(event BidiEvent) bool {
+	if event.ToolCall != nil {
+		s.stateMu.Lock()
+		orig, ok := s.functionNamesToOrig[event.ToolCall.Name]
+		s.stateMu.Unlock()
+		if ok {
+			call := *event.ToolCall
+			call.Name = orig
+			event.ToolCall = &call
+		}
+	}
 	select {
 	case s.events <- event:
 		return true
 	case <-s.ctx.Done():
 		return false
 	}
+}
+
+// post 向 WebChannel 发送一次表单请求并合并响应 Cookie，返回响应头与正文，stage 是错误说明中的步骤名
+func (s *BidiSession) post(ctx context.Context, stage string, query url.Values, form string) (http.Header, []byte, error) {
+	requestURL := s.webChannelURL() + "?" + query.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, strings.NewReader(form))
+	if err != nil {
+		return nil, nil, fmt.Errorf("创建 bidi WebChannel %s: %w", stage, err)
+	}
+	request.Header = s.cloneHeaders()
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := sendHTTP(s.client, request)
+	if err != nil {
+		return nil, nil, fmt.Errorf("执行 bidi WebChannel %s: %w", stage, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取 bidi WebChannel %s: %w", stage, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, nil, DecodeRPCError("BidiGenerateContent", response.StatusCode, body)
+	}
+	return response.Header, body, s.mergeCookies(response, requestURL)
 }
 
 // handshake 执行 WebChannel 初始化握手（POST count=0），获取 gsessionid 与 SID 并递增 rid
@@ -709,29 +756,11 @@ func (s *BidiSession) handshake(ctx context.Context, protocolHeaders http.Header
 		"zx":                []string{newWebChannelZX()},
 		"t":                 []string{"1"},
 	}
-	requestURL := s.webChannelURL() + "?" + query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, strings.NewReader("count=0"))
+	header, body, err := s.post(ctx, "handshake", query, "count=0")
 	if err != nil {
-		return fmt.Errorf("创建 bidi WebChannel handshake: %w", err)
-	}
-	request.Header = s.cloneHeaders()
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := sendHTTP(s.client, request)
-	if err != nil {
-		return fmt.Errorf("执行 bidi WebChannel handshake: %w", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("读取 bidi WebChannel handshake: %w", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		return DecodeRPCError("BidiGenerateContent", response.StatusCode, body)
-	}
-	if err := s.mergeCookies(response, requestURL); err != nil {
 		return err
 	}
-	s.gsessionID = strings.TrimSpace(response.Header.Get("X-HTTP-Session-Id"))
+	s.gsessionID = strings.TrimSpace(header.Get("X-HTTP-Session-Id"))
 	if s.gsessionID == "" {
 		return fmt.Errorf("bidi WebChannel handshake 缺少 gsessionid")
 	}
@@ -906,26 +935,8 @@ func (s *BidiSession) postBatch(ctx context.Context, batch []bidiOutgoing) (resu
 	for index, entry := range batch {
 		form.WriteString("&req" + strconv.Itoa(index) + "___data__=" + url.QueryEscape(string(entry.payload)))
 	}
-	requestURL := s.webChannelURL() + "?" + query.Encode()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, requestURL, strings.NewReader(form.String()))
+	_, body, err := s.post(requestCtx, "message", query, form.String())
 	if err != nil {
-		return fmt.Errorf("创建 bidi WebChannel message: %w", err)
-	}
-	request.Header = s.cloneHeaders()
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := sendHTTP(s.client, request)
-	if err != nil {
-		return fmt.Errorf("执行 bidi WebChannel message: %w", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("读取 bidi WebChannel ACK: %w", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		return DecodeRPCError("BidiGenerateContent", response.StatusCode, body)
-	}
-	if err := s.mergeCookies(response, requestURL); err != nil {
 		return err
 	}
 	if err := parseWebChannelACK(bytes.NewReader(body)); err != nil {
@@ -1140,7 +1151,7 @@ func (s *BidiSession) consumeBackchannelFrame(raw json.RawMessage) (int, error) 
 			if !s.emit(event) {
 				return parsed, s.ctx.Err()
 			}
-			if event.Kind == BidiEventClosed || event.Kind == BidiEventError {
+			if event.Kind == BidiEventClosed || event.Kind == BidiEventError || event.Kind == BidiEventGoAway && event.TimeLeft == "0s" {
 				return parsed, errBidiWebChannelClosed
 			}
 		}

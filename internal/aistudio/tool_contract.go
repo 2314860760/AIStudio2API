@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -70,6 +71,30 @@ func prepareToolRequest(request GenerateRequest, compile bool) (GenerateRequest,
 	return prepareToolRequestWithReplyTool(request, compile, false)
 }
 
+// requiredToolsLine 返回要求本轮先调用 names 中某个工具的系统指令句
+func requiredToolsLine(names []string) string {
+	return "\nUse one of these tools in this response: " + strings.Join(names, ", ") + ". Use the tool before answering."
+}
+
+// systemWithFunctionNames 按写入位置把服务追加工具提示句中的函数名换成 names 改写后的名字，不改写用户系统指令中的同文内容
+func (request GenerateRequest) systemWithFunctionNames(names map[string]string) []string {
+	if request.requiredToolsLine == "" || request.requiredToolsIndex < 0 || request.requiredToolsIndex >= len(request.System) {
+		return request.System
+	}
+	entry := request.System[request.requiredToolsIndex]
+	start, end := request.requiredToolsOffset, request.requiredToolsOffset+len(request.requiredToolsLine)
+	if start < 0 || end > len(entry) || entry[start:end] != request.requiredToolsLine {
+		return request.System
+	}
+	mapped := slices.Clone(request.requiredTools)
+	for index := range request.requiredFunctions {
+		mapped[index] = mapWireFunctionName(names, mapped[index])
+	}
+	system := slices.Clone(request.System)
+	system[request.requiredToolsIndex] = entry[:start] + requiredToolsLine(mapped) + entry[end:]
+	return system
+}
+
 // prepareToolRequestWithReplyTool 将工具选择与约束转换为共同生成请求，replyTool 为 true 时单次工具调用提示不约束内部 final 工具
 func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, replyTool bool) (GenerateRequest, *toolContract, error) {
 	config := request.Tools.ToolConfig
@@ -98,6 +123,11 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 			request.System = appendSystem(request.System, "\nNever read URLs on these domains or their subdomains: "+strings.Join(fetch.BlockedDomains, ", "))
 		}
 	}
+	declarations, err := distinctFunctions(request.Tools.Functions)
+	if err != nil {
+		return request, nil, err
+	}
+	request.Tools.Functions = declarations
 	contract := &toolContract{required: config.Mode == "required", parallel: config.ParallelCalls, names: map[string]bool{}, schemas: map[string]*jsonschema.Schema{}}
 	if contract.parallel != nil && *contract.parallel || len(request.Tools.Functions) == 0 {
 		contract.parallel = nil
@@ -106,9 +136,6 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 	for _, declaration := range request.Tools.Functions {
 		if len(config.AllowedFunctionNames) > 0 && !slices.Contains(config.AllowedFunctionNames, declaration.Name) {
 			continue
-		}
-		if contract.names[declaration.Name] {
-			return request, nil, fmt.Errorf("function %q 重复", declaration.Name)
 		}
 		if config.Mode == "validated" {
 			declaration.Strict = true
@@ -151,14 +178,17 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 		}
 		storeCompiledToolSchema(declaration.Parameters, schema)
 	}
-	for _, name := range config.AllowedFunctionNames {
-		if !contract.names[name] {
-			return request, nil, fmt.Errorf("tool choice 引用了未声明函数 %q", name)
+	if names := config.AllowedFunctionNames; len(names) > 0 {
+		config.AllowedFunctionNames = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !contract.names[name] })
+		if len(config.AllowedFunctionNames) == 0 {
+			return request, nil, fmt.Errorf("tool choice 引用了未声明函数 %q", names[0])
 		}
+		request.Tools.ToolConfig.AllowedFunctionNames = config.AllowedFunctionNames
 	}
 	contract.serverSide = len(config.AllowedFunctionNames) == 0 && (len(request.Tools.Google) > 0 || request.Tools.GoogleSearch != nil || len(request.Tools.MCPServers) > 0 && config.ServerSideInvocations)
 	if contract.required && len(functions) == 0 && !contract.serverSide {
-		return request, nil, fmt.Errorf("required tool choice 需要至少一个工具")
+		// 没有工具可调用时按普通回答处理
+		contract.required, request.Tools.ToolConfig.Mode = false, "auto"
 	}
 	if len(config.AllowedFunctionNames) > 0 || config.Mode == "validated" {
 		request.Tools.Functions = functions
@@ -168,6 +198,7 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 		for _, declaration := range functions {
 			names = append(names, declaration.Name)
 		}
+		request.requiredFunctions = len(names)
 		if contract.serverSide {
 			names = append(names, request.Tools.Google...)
 			if request.Tools.GoogleSearch != nil && !slices.Contains(names, "google_search") {
@@ -179,7 +210,14 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 				}
 			}
 		}
-		request.System = appendSystem(request.System, "\nUse one of these tools in this response: "+strings.Join(names, ", ")+". Use the tool before answering.")
+		request.requiredTools, request.requiredToolsLine = names, requiredToolsLine(names)
+		if len(request.System) == 0 {
+			request.requiredToolsIndex, request.requiredToolsOffset = 0, 0
+		} else {
+			request.requiredToolsIndex = len(request.System) - 1
+			request.requiredToolsOffset = len(request.System[request.requiredToolsIndex])
+		}
+		request.System = appendSystem(request.System, request.requiredToolsLine)
 	}
 	if contract.parallel != nil {
 		if replyTool {
@@ -192,6 +230,43 @@ func prepareToolRequestWithReplyTool(request GenerateRequest, compile bool, repl
 		contract = nil
 	}
 	return request, contract, nil
+}
+
+// equalJSON 报告两段 JSON 的内容是否相同，不计空白与键的顺序
+func equalJSON(left, right json.RawMessage) bool {
+	if bytes.Equal(left, right) {
+		return true
+	}
+	var a, b any
+	return json.Unmarshal(left, &a) == nil && json.Unmarshal(right, &b) == nil && reflect.DeepEqual(a, b)
+}
+
+// distinctFunctions 去掉内容相同的重复声明，同名但说明、参数或约束不同时返回错误
+func distinctFunctions(declarations []FunctionDeclaration) ([]FunctionDeclaration, error) {
+	first := make(map[string]int, len(declarations))
+	for index, declaration := range declarations {
+		earlier, ok := first[declaration.Name]
+		if !ok {
+			first[declaration.Name] = index
+			continue
+		}
+		previous := declarations[earlier]
+		same := equalJSON(previous.Parameters, declaration.Parameters) && equalJSON(previous.Response, declaration.Response)
+		previous.Parameters, previous.Response = declaration.Parameters, declaration.Response
+		if !same || !reflect.DeepEqual(previous, declaration) {
+			return nil, fmt.Errorf("function %q 有两个不同的声明", declaration.Name)
+		}
+	}
+	if len(first) == len(declarations) {
+		return declarations, nil
+	}
+	distinct := make([]FunctionDeclaration, 0, len(first))
+	for index, declaration := range declarations {
+		if first[declaration.Name] == index {
+			distinct = append(distinct, declaration)
+		}
+	}
+	return distinct, nil
 }
 
 // toolPattern 使用 ECMA 正则核对 JSON Schema 字符串

@@ -31,7 +31,7 @@ const promptReadyExpression = `(() => {` + pageDOMHelpers + `
   return Boolean(uniqueVisible('ms-prompt-box textarea', '提示词输入框'));
 })()`
 
-const workerPageReadyExpression = `(location.hostname === 'accounts.google.com' || ` + promptReadyExpression + `)`
+const workerPageReadyExpression = `(location.hostname === 'accounts.google.com' || location.pathname === '/onboarding' || ` + promptReadyExpression + `)`
 
 // loggingContextReadyExpression 检查官网页面已收到 GetLoggingContext 响应，此后页面 RPC 才带 x-goog-ext-519733851-bin
 const loggingContextReadyExpression = `performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/GetLoggingContext'))`
@@ -88,12 +88,17 @@ func (timing pageProofTiming) observe(ctx context.Context, started time.Time) {
 
 // proofFunction 写入提示词并调用官网 snapshot(digest)，返回 {proof, refresh, compute} JSON 后清空输入框
 // 写入与清空均不派发合成输入事件；页面值与 prompt 不一致时跳过 snapshot 并返回 null
+// prompt 为空且页面没有提示词输入框（条款 onboarding 页）时直接调用 snapshot
 const proofFunction = `async (page, prompt, digest) => {
-  if (!page.service) throw new Error('官方 WAA service 尚未就绪');` + fillPromptStatements + `  try {
-    if (!synced) return null;
+  if (!page.service) throw new Error('官方 WAA service 尚未就绪');
+  const snapshot = async () => {
     const timing = (` + proofTimingFunction + `)(page.service);
     const proof = await page.snapshot(digest);
     return JSON.stringify({proof, ...timing()});
+  };
+  if (prompt === '' && !document.querySelector('ms-prompt-box textarea')) return snapshot();` + fillPromptStatements + `  try {
+    if (!synced) return null;
+    return await snapshot();
   } finally {
     if (textarea.value !== '') setValue.call(textarea, '');
   }
@@ -488,16 +493,17 @@ func (client *bidiClient) pointerToRect(ctx context.Context, contextID string, t
 	return err
 }
 
-// knownOverlaySelectorsJS 是官网已知启动弹层按钮的 JS 选择器数组字面量
+// knownOverlaySelectorsJS 是官网已知弹层按钮的 JS 选择器数组字面量
 const knownOverlaySelectorsJS = `[
     'ms-g1-welcome-dialog button',
+    'ms-copyright-acknowledgement-dialog button[cdkfocusinitial]',
     'button.xap-tour-exit-button',
     '#glue-cookie-notification-bar-1 .glue-cookie-notification-bar__reject',
     '#glue-cookie-notification-bar-1:not(:has(.glue-cookie-notification-bar__reject)) .glue-cookie-notification-bar__accept'
   ]`
 
-// dismissOverlaysExpression 返回当前可见且可交互的官网已知启动弹层按钮选择器列表
-// 覆盖 G1 欢迎对话框、引导浏览浮层与 Cookie 提示条（有拒绝按钮时优先拒绝，只有确认按钮时确认）
+// dismissOverlaysExpression 返回当前可见且可交互的官网已知弹层按钮选择器列表
+// 覆盖 G1 欢迎对话框、Robotics 模型的首次使用确认框（点 Acknowledge）、引导浏览浮层与 Cookie 提示条（有拒绝按钮时优先拒绝，只有确认按钮时确认）
 const dismissOverlaysExpression = `(() => {` + pageDOMHelpers + `
   const selectors = ` + knownOverlaySelectorsJS + `;
   const targets = [];

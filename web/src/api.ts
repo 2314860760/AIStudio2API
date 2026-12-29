@@ -1,6 +1,8 @@
 import { ref } from 'vue'
+import { appURL, serviceFetch, socketURL } from '@/base'
 import { keepPage } from '@/desktop'
 import type {
+  GeneratedImage,
   Account,
   AccountDraft,
   AccountExit,
@@ -8,6 +10,8 @@ import type {
   AccountRefresh,
   AccountTask,
   AdminEvent,
+  CamoufoxLocalReport,
+  CamoufoxVersionReport,
   ChromeImportInput,
   ChromeProfileTier,
   CookieAccountsInput,
@@ -28,6 +32,7 @@ import type {
   ServiceConfig,
   ServiceStatus,
   UpdateStatus,
+  QuotaReport,
   UsagePair,
   UsageRecordPage,
   UsageReport,
@@ -111,7 +116,7 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
   const write = init?.method !== undefined && init.method !== 'GET'
   if (write) writes.value++
   try {
-    const response = await fetch(path, init)
+    const response = await serviceFetch(path, init)
     if (!response.ok) {
       const error = await responseError(response)
       if (error.code === 'admin_login_required')
@@ -157,9 +162,10 @@ export const api = {
     requestJSON<UsageReport>(`/api/usage?${query.toString()}`, { signal }),
   usagePairs: async (query: URLSearchParams) =>
     (await requestJSON<{ pairs: UsagePair[] }>(`/api/usage/pairs?${query.toString()}`)).pairs,
+  usageQuotas: () => requestJSON<QuotaReport>('/api/usage/quotas'),
   usageRecords: (query: URLSearchParams, signal: AbortSignal) =>
     requestJSON<UsageRecordPage>(`/api/usage/records?${query.toString()}`, { signal }),
-  usageExportURL: (query: URLSearchParams) => `/api/usage/records.csv?${query.toString()}`,
+  usageExportURL: (query: URLSearchParams) => appURL(`/api/usage/records.csv?${query.toString()}`),
   requestBody: (id: string) =>
     requestJSON<RequestBody>(`/api/requests/${encodeURIComponent(id)}/body`),
   createAccount: async (input: AccountLoginInput, view: string) =>
@@ -259,9 +265,11 @@ export const api = {
         body: jsonBody({ view }),
       })
     ).task,
-  loginViewURL: (view: string) =>
-    `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/login-view/${encodeURIComponent(view)}`,
-  paths: (path: string) => requestJSON<PathListing>(`/api/paths?path=${encodeURIComponent(path)}`),
+  loginViewURL: (view: string) => socketURL(`/api/login-view/${encodeURIComponent(view)}`),
+  paths: (path: string, kind = '') =>
+    requestJSON<PathListing>(
+      `/api/paths?path=${encodeURIComponent(path)}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`,
+    ),
   pickPath: (path: string) =>
     requestJSON<{ path: string }>(`/api/paths/pick?path=${encodeURIComponent(path)}`, {
       method: 'POST',
@@ -281,6 +289,8 @@ export const api = {
   stopService: () => requestJSON<ServiceStatus>('/api/control/stop', { method: 'POST' }),
   restartService: () => requestJSON<ServiceStatus>('/api/control/restart', { method: 'POST' }),
   downloadCamoufox: () => requestJSON<ServiceStatus>('/api/camoufox/download', { method: 'POST' }),
+  camoufoxLocal: () => requestJSON<CamoufoxLocalReport>('/api/camoufox/local'),
+  camoufoxVersions: () => requestJSON<CamoufoxVersionReport>('/api/camoufox/versions'),
   clearLogs: () => requestCommand('/api/logs', { method: 'DELETE' }),
   firstEventLatency: async () =>
     (await requestJSON<{ latencies: FirstEventLatency[] }>('/api/first-event-latency')).latencies,
@@ -333,6 +343,13 @@ export const api = {
         body: file,
       })
     ).id,
+  generatedImages: async () =>
+    (await requestJSON<{ images: GeneratedImage[] }>('/api/prompts/media')).images,
+  deleteGeneratedImage: (id: string, keepalive: boolean) =>
+    requestCommand(`/api/prompts/media/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      keepalive,
+    }),
   generateTitle: async (model: string, prompt: string, answer: string) =>
     (
       await requestJSON<{ title: string }>('/api/prompts/title', {
@@ -360,7 +377,7 @@ export function openAdminEvents(
   onOpen: () => void,
   onError?: () => void,
 ): EventSource {
-  const source = new EventSource('/api/events')
+  const source = new EventSource(appURL('/api/events'))
   source.onopen = onOpen
   source.onerror = () => {
     onError?.()

@@ -1,14 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
@@ -64,11 +63,11 @@ type geminiVideoFileData struct {
 }
 
 type openAIVideoRequest struct {
-	Model          string `json:"model"`
-	Prompt         string `json:"prompt"`
-	Seconds        string `json:"seconds"`
-	Size           string `json:"size"`
-	InputReference string `json:"input_reference"`
+	Model          string          `json:"model"`
+	Prompt         string          `json:"prompt"`
+	Seconds        json.RawMessage `json:"seconds"`
+	Size           string          `json:"size"`
+	InputReference string          `json:"input_reference"`
 	// Share 覆盖设置里是否分享结果视频
 	Share *bool `json:"share"`
 }
@@ -95,10 +94,12 @@ func (s *server) handleGeminiVideoCreate(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	ids := make([]string, 0, count*len(videoRequests))
+	ends := make(videoTaskEnds, count*len(videoRequests))
 create:
 	for _, videoRequest := range videoRequests {
 		videoRequest = normalizeVideoDefaults(videoRequest)
 		videoRequest.Share = share
+		videoRequest.Finished = ends.send
 		for range count {
 			operation, createErr := service.GenerateVideo(r.Context(), videoRequest)
 			if createErr != nil {
@@ -114,7 +115,7 @@ create:
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, officialOrder("gemini", map[string]any{"name": "operations/" + strings.Join(ids, videoOperationSeparator)}))
+	writeVideoTasks(w, r, officialOrder("gemini", map[string]any{"name": "operations/" + strings.Join(ids, videoOperationSeparator)}), ends, len(ids))
 }
 
 // maxVideoCount 是 Gemini numberOfVideos 与 sampleCount 的上限
@@ -138,7 +139,7 @@ func (request geminiVideoRequest) toVideoRequests(model string) ([]aistudio.Vide
 	if count < 1 || count > maxVideoCount {
 		return nil, 0, fmt.Errorf("numberOfVideos must be between 1 and %d", maxVideoCount)
 	}
-	duration, err := videoDuration(request.Parameters.Duration)
+	duration, err := videoDuration(request.Parameters.Duration, "durationSeconds")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -224,23 +225,16 @@ func geminiVideoImage(input *geminiVideoImageInput) (*aistudio.VideoImage, error
 	return nil, fmt.Errorf("image requires bytesBase64Encoded, inlineData or fileData")
 }
 
-func videoDuration(raw json.RawMessage) (int, error) {
+// videoDuration 读取视频请求的时长字段 field 的秒数，接受数字与字符串
+func videoDuration(raw json.RawMessage, field string) (float64, error) {
 	if !rawJSONConfigured(raw) {
 		return 0, nil
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err == nil {
-		duration, err := strconv.Atoi(value)
-		if err != nil {
-			return 0, fmt.Errorf("durationSeconds must be an integer")
-		}
-		return duration, nil
+	seconds, err := videoDurationSeconds(strings.Trim(string(raw), `"`))
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", field, err)
 	}
-	var duration int
-	if err := json.Unmarshal(raw, &duration); err != nil {
-		return 0, fmt.Errorf("durationSeconds must be an integer")
-	}
-	return duration, nil
+	return seconds, nil
 }
 
 func (s *server) handleGeminiVideoOperation(w http.ResponseWriter, r *http.Request) {
@@ -319,6 +313,8 @@ func (s *server) handleOpenAIVideoCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	videoRequest = normalizeVideoDefaults(videoRequest)
+	ends := make(videoTaskEnds, 1)
+	videoRequest.Finished = ends.send
 	operation, err := service.GenerateVideo(r.Context(), videoRequest)
 	if err != nil {
 		if shouldWriteRequestError(r, err) {
@@ -326,7 +322,37 @@ func (s *server) handleOpenAIVideoCreate(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, officialOrder("openai", openAIVideoObject(operation)))
+	writeVideoTasks(w, r, officialOrder("openai", openAIVideoObject(operation)), ends, 1)
+}
+
+// videoTaskEnd 是一个后台视频任务结束时的生成用量与错误
+type videoTaskEnd struct {
+	usage *aistudio.Usage
+	err   error
+}
+
+// videoTaskEnds 收集本请求创建的后台视频任务的结束结果，容量不小于创建的任务数
+type videoTaskEnds chan videoTaskEnd
+
+func (ends videoTaskEnds) send(usage *aistudio.Usage, err error) {
+	ends <- videoTaskEnd{usage: usage, err: err}
+}
+
+// writeVideoTasks 写出任务对象后在本请求内等待本请求创建的 count 个后台视频任务结束，把生成用量之和与错误记入本请求的访问日志
+func writeVideoTasks(w http.ResponseWriter, r *http.Request, payload any, ends videoTaskEnds, count int) {
+	DetachAccessLog(r.Context())
+	var body bytes.Buffer
+	_ = payload.(jsonStreamWriter).WriteJSONTo(&body)
+	writeClosingJSON(w, body.Bytes())
+	usages := make([]*aistudio.Usage, 0, count)
+	errs := make([]error, 0, count)
+	for range count {
+		end := <-ends
+		usages = append(usages, end.usage)
+		errs = append(errs, end.err)
+	}
+	SetAccessLogGenerationResult(r.Context(), sumUsage(usages), 0)
+	SetAccessLogError(r.Context(), errors.Join(errs...))
 }
 
 func parseOpenAIVideoRequest(r *http.Request) (openAIVideoRequest, *aistudio.VideoImage, error) {
@@ -349,32 +375,24 @@ func parseOpenAIVideoRequest(r *http.Request) (openAIVideoRequest, *aistudio.Vid
 			image = &aistudio.VideoImage{InlineData: part.InlineData, File: part.File}
 		}
 	case "multipart/form-data":
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		files, err := readFormFiles(r)
+		if err != nil {
 			return request, nil, err
 		}
-		defer r.MultipartForm.RemoveAll()
 		request.Model = r.FormValue("model")
 		request.Prompt = r.FormValue("prompt")
-		request.Seconds = r.FormValue("seconds")
+		request.Seconds = json.RawMessage(r.FormValue("seconds"))
 		request.Size = r.FormValue("size")
 		if request.Share, err = uploadShare(r.FormValue("share")); err != nil {
 			return request, nil, err
 		}
-		file, header, err := r.FormFile("input_reference")
-		if err == nil {
-			defer file.Close()
-			data, readErr := io.ReadAll(file)
-			if readErr != nil {
-				return request, nil, readErr
-			}
-			mimeType := declaredMediaType(header.Header.Get("Content-Type"))
+		if references := files["input_reference"]; len(references) > 0 {
+			mimeType, data := declaredMediaType(references[0].mime), references[0].data
 			if mimeType == "" {
 				mimeType = http.DetectContentType(data)
 			}
 			mimeType, data = normalizeImagePayload(mimeType, data)
 			image = &aistudio.VideoImage{InlineData: &aistudio.Blob{MIME: mimeType, Data: data}}
-		} else if err != http.ErrMissingFile {
-			return request, nil, err
 		}
 	default:
 		return request, nil, fmt.Errorf("Content-Type must be application/json or multipart/form-data")
@@ -389,13 +407,9 @@ func (request openAIVideoRequest) toVideoRequest(image *aistudio.VideoImage) (ai
 	if strings.TrimSpace(request.Model) == "" {
 		return aistudio.VideoRequest{}, fmt.Errorf("model is required")
 	}
-	duration := 0
-	if request.Seconds != "" {
-		var err error
-		duration, err = strconv.Atoi(request.Seconds)
-		if err != nil {
-			return aistudio.VideoRequest{}, fmt.Errorf("seconds must be an integer")
-		}
+	duration, err := videoDuration(request.Seconds, "seconds")
+	if err != nil {
+		return aistudio.VideoRequest{}, err
 	}
 	aspectRatio, resolution, err := openAIVideoSize(request.Size)
 	if err != nil {

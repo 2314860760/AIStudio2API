@@ -636,7 +636,7 @@ HTTP 非 200 响应解码为协议错误，保留 HTTP 状态、google.rpc code�
 - 上游 RPC 指应用与云项目 RPC、`StreamRunAgentTask`、`CodeAssistantOffline` 与任务流。非 200 响应与流尾状态按“错误正文与状态码”解码与换算，冷却 scope 为 `-build` 模型 ID；首个语义事件之后的错误以流内 error 结束
 - `StreamRunAgentTask` 或 `CodeAssistantOffline` 返回 404 时，先按“对话与应用”重新打开或新建应用
 - 伴随请求失败只记录日志，本轮回复照常返回
-- 步骤失败指步骤 field 6 非空、状态不是 `3` 且本轮还没有输出函数调用：默认返回 HTTP 502，消息为 “生成步骤失败: <上游消息>”，按 5xx 处理；`agency` 流中出现先发通用失败帧、后续帧（`step[11]=null`）带 `detail[5]=="ACCOUNT_VERIFICATION_REQUIRED"` 与验证链接时，合并两帧并映射为 HTTP 403 / google.rpc code 7（`Metadata["link"]` 保留验证页地址），按账户需要验证处理而不报 502
+- 步骤失败指步骤 field 6 非空、状态不是 `3` 且本轮还没有输出函数调用：输入被策略拦截（消息以 `The prompt could not be submitted` 开头）时与 Playground 一致返回输入拒绝（`PromptFeedbackError`，原因 `prohibited_content`），不换号重试，Gemini 入口返回 200 与 `promptFeedback`，其余协议返回 400 `invalid_prompt`；其余默认返回 HTTP 502，消息为 “生成步骤失败: <上游消息>”，按 5xx 处理；`agency` 流中出现先发通用失败帧、后续帧（`step[11]=null`）带 `detail[5]=="ACCOUNT_VERIFICATION_REQUIRED"` 与验证链接时，合并两帧并映射为 HTTP 403 / google.rpc code 7（`Metadata["link"]` 保留验证页地址），按账户需要验证处理而不报 502
 - 步骤失败带额度标记或额度提示文案时为 HTTP 429：通用额度与无每用户标记的额度提示按短期限额冷却，每用户额度或套餐上限提示按无恢复时间的套餐限额递增冷却
 
 ## 8. 实现位置
@@ -913,7 +913,7 @@ Build 目录只保存在账户内存中，每次同步重新读取。读取失�
 - 带 Drive 文件引用的生成
 - 带多说话人 `mode` 的 TTS
 
-Playground 目录中模型的 CountTokens 使用 Playground。各 Part 的 `mediaResolution` 不同时经 Build 计数；Build 未启用时与生成一样经 Playground 发送，各 Part 按模型默认分辨率计数。
+Playground 目录中模型的 CountTokens 使用 Playground。
 
 带 File Search 工具的生成只经 Build 通道，没有可用的 Build 账户或 Build 拒绝请求时返回对应错误。
 
@@ -964,7 +964,10 @@ Build 独有、且至少一个启用账户可经 Build 调用的模型加入公�
 | YouTube 链接 | `fileData` | external media Part |
 | Drive 文件引用 | 不接受 | 使用文件所属账户 |
 
-Playground 上同一账户相同内容的内联附件复用已上传的文件。带 Drive 文件引用的生成固定走 Playground。文件所属账户没有可调度的 Playground 候选，或其冷却在 1 分钟后才恢复时，文件临时复制到其他账户，由该账户的 Playground 生成，请求结束后回收副本。
+Playground 上同一账户相同内容的内联附件复用已上传的文件。带 Drive 文件引用的生成固定走 Playground：
+
+- 文件所属账户没有可调度的 Playground 候选或正在冷却时，由其他可用账户的 Playground 生成，文件临时复制过去，请求结束后回收副本
+- 其他账户也都在冷却时按最早恢复的账户排队；轮到文件所属账户时不复制，它的 Drive 不可用时也能使用
 
 ### 9.4 Gemini API 请求映射
 

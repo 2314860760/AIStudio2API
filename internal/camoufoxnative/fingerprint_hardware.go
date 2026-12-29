@@ -54,21 +54,6 @@ const firefoxTaskbar = 48
 // firefoxGPUVendors 是 Firefox 硬件报告中 Windows 硬件显卡厂商占比，剔除 Microsoft Basic Render Driver 软件渲染器
 var firefoxGPUVendors = map[string]float64{"Intel": 0.6381, "AMD": 0.1422, "NVIDIA": 0.1308}
 
-// windowsMediaDeviceCounts 是综合 BrowserForge 桌面数据与台式机/笔记本配比标定的麦克风、摄像头、扬声器个数组合占比
-var windowsMediaDeviceCounts = []weighted[[3]int]{
-	{[3]int{1, 1, 1}, 0.36},
-	{[3]int{1, 1, 2}, 0.21},
-	{[3]int{2, 1, 2}, 0.07},
-	{[3]int{1, 1, 3}, 0.04},
-	{[3]int{1, 0, 1}, 0.11},
-	{[3]int{1, 0, 2}, 0.07},
-	{[3]int{2, 0, 2}, 0.03},
-	{[3]int{1, 0, 3}, 0.02},
-	{[3]int{0, 0, 1}, 0.06},
-	{[3]int{0, 0, 2}, 0.02},
-	{[3]int{0, 1, 1}, 0.01},
-}
-
 // laptopMediaDeviceCounts 是 Windows 笔记本常见麦克风、摄像头与扬声器个数组合占比（内建摄像头占比约 90%）
 var laptopMediaDeviceCounts = []weighted[[3]int]{
 	{[3]int{1, 1, 1}, 0.49},
@@ -299,7 +284,8 @@ func inferAccountFrameRate(config map[string]any) int {
 	}
 }
 
-// applyWindowsDisplayGeometry 按主屏、缩放与工具栏高度写入屏幕、可用区域与自洽的最大化或浮动窗口几何
+// applyWindowsDisplayGeometry 按主屏、缩放与工具栏高度写入屏幕、可用区域与有界面 Windows Firefox 的最大化或浮动窗口几何
+// 最大化窗口位于 (-windowBorder, -windowBorder)、外窗四边各超出可用区域 windowBorder，浮动窗口内窗比外窗窄 2 倍 windowBorder；边框与内外窗高度差取有界面 Firefox 158 实测
 func applyWindowsDisplayGeometry(config map[string]any, display windowsDisplay, scale float64, chromeHeight int) {
 	width := int(math.Round(float64(display.width) / scale))
 	height := int(math.Round(float64(display.height) / scale))
@@ -307,23 +293,34 @@ func applyWindowsDisplayGeometry(config map[string]any, display windowsDisplay, 
 	config["screen.width"], config["screen.height"] = width, height
 	config["screen.availWidth"], config["screen.availHeight"] = width, availHeight
 	config["window.devicePixelRatio"] = scale
-	if rand.Float64() < maximizedShare || availHeight-chromeHeight < 520 {
-		config["window.screenX"], config["window.screenY"] = 0, 0
-		config["window.outerWidth"], config["window.outerHeight"] = width, availHeight
+	border := windowBorder(config)
+	if rand.Float64() < maximizedShare || availHeight-floatingChrome(chromeHeight, scale) < 520 {
+		config["window.screenX"], config["window.screenY"] = -border, -border
+		config["window.outerWidth"], config["window.outerHeight"] = width+2*border, availHeight+2*border
 		config["window.innerWidth"] = width
-		config["window.innerHeight"] = max(1, availHeight-chromeHeight)
+		config["window.innerHeight"] = availHeight + 2*border - maximizedChrome(chromeHeight, scale)
 		return
 	}
 	outerWidth := int(math.Round(float64(width) * (0.58 + 0.36*rand.Float64())))
 	outerHeight := int(math.Round(float64(availHeight) * (0.72 + 0.24*rand.Float64())))
-	minOuterH := min(availHeight, max(540, 520+chromeHeight))
+	minOuterH := min(availHeight, max(540, 520+floatingChrome(chromeHeight, scale)))
 	outerHeight = min(availHeight, max(outerHeight, minOuterH))
 	minOuterW := min(width, max(760, outerHeight+100))
 	outerWidth = min(width, max(outerWidth, minOuterW))
 	config["window.screenX"], config["window.screenY"] = rand.IntN(width-outerWidth+1), rand.IntN(availHeight-outerHeight+1)
 	config["window.outerWidth"], config["window.outerHeight"] = outerWidth, outerHeight
-	config["window.innerWidth"] = outerWidth
-	config["window.innerHeight"] = max(1, outerHeight-chromeHeight)
+	config["window.innerWidth"] = outerWidth - 2*border
+	config["window.innerHeight"] = outerHeight - floatingChrome(chromeHeight, scale)
+}
+
+// maximizedChrome 返回最大化窗口外窗与内窗的高度差（CSS 像素），chromeHeight 为顶部界面高度
+func maximizedChrome(chromeHeight int, scale float64) int {
+	return int(math.Round(float64(chromeHeight) + 18/scale))
+}
+
+// floatingChrome 返回浮动窗口外窗与内窗的高度差（CSS 像素），chromeHeight 为顶部界面高度
+func floatingChrome(chromeHeight int, scale float64) int {
+	return int(math.Round(float64(chromeHeight) - 2 + 11/scale))
 }
 
 // windowsWebGLByVendor 按 Firefox 硬件报告的显卡厂商占比抽取一组 Firefox 159 模糊化后的 Windows WebGL 配置，同一厂商内按官方启动器的权重
@@ -350,11 +347,6 @@ func windowsWebGLForVendor(vendor string, allow func(renderer string) bool) map[
 		profiles = fallback
 	}
 	return maps.Clone(draw(profiles))
-}
-
-// windowsMediaDevices 按 windowsMediaDeviceCounts 抽取 Camoufox 媒体设备个数，Firefox 未授权时每类输入设备至多列出一个、不列出扬声器
-func windowsMediaDevices() map[string]any {
-	return mediaDevicesMap(draw(windowsMediaDeviceCounts))
 }
 
 func mediaDevicesMap(counts [3]int) map[string]any {

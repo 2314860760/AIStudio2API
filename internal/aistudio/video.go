@@ -50,7 +50,7 @@ type VideoRequest struct {
 	Model           string
 	Prompt          string
 	AspectRatio     string
-	DurationSeconds int
+	DurationSeconds float64
 	Resolution      string
 	AccountID       string
 	NegativePrompt  string
@@ -61,6 +61,8 @@ type VideoRequest struct {
 	Share *bool
 	// TaskContext 返回后台视频任务的上下文：生成服务停止时取消，期限从任务开始计算
 	TaskContext func() (context.Context, context.CancelFunc, error)
+	// Finished 在任务已创建、后台生成结束时以生成用量与错误调用一次，为空时不调用
+	Finished func(usage *Usage, err error)
 }
 
 // VideoOperation 表示视频长任务状态
@@ -271,11 +273,11 @@ func fitVideoOptions(request VideoRequest, model Model) (VideoRequest, error) {
 		return request, fmt.Errorf("视频时长不能为负数")
 	}
 	if options := model.CapabilityOptions["video_durations_seconds"]; len(options) > 0 {
-		request.DurationSeconds, _ = strconv.Atoi(NearestOption(float64(request.DurationSeconds), options, videoDurationSeconds))
+		request.DurationSeconds, _ = videoDurationSeconds(NearestOption(request.DurationSeconds, options, videoDurationSeconds))
 	}
 	for _, bound := range model.CapabilityOptions["video_duration_range"] {
 		name, value, _ := strings.Cut(bound, "=")
-		seconds, _ := strconv.Atoi(value)
+		seconds, _ := videoDurationSeconds(value)
 		if name == "min" {
 			request.DurationSeconds = max(request.DurationSeconds, seconds)
 		} else if name == "max" {

@@ -26,7 +26,7 @@ type AdminService interface {
 	CheckChromeImportTiers(context.Context, ChromeTierCheckInput, func(ChromeProfileTier)) error
 	CookieBrowsers(ctx context.Context, proxy string) ([]CookieBrowser, error)
 	DiscoverCookieAccounts(context.Context, CookieImportInput) ([]CookieBrowser, error)
-	ImportChromeAccounts(context.Context, ChromeImportInput) ([]AdminAccount, error)
+	ImportChromeAccountBatch(context.Context, ChromeImportInput, func(int, func(*AccountTaskItem)))
 	ImportAccountState(context.Context, AccountStateInput) (AdminAccount, error)
 	RenewAccountCookies(ctx context.Context, accountID string, token string, cookies []aistudio.StateCookie) (AdminAccount, error)
 	UpdateAccount(context.Context, string, AccountInput) (AdminAccount, error)
@@ -39,6 +39,8 @@ type AdminService interface {
 	StopService(context.Context) (AdminStatus, error)
 	RestartService(context.Context) (AdminStatus, error)
 	DownloadCamoufox(context.Context) (AdminStatus, error)
+	CamoufoxVersions(context.Context) (camoufoxnative.ReleaseCatalog, error)
+	CamoufoxLocal(context.Context) (camoufoxnative.LocalCatalog, error)
 	ClearLogs(context.Context) error
 	RuntimeConfig(context.Context) (RuntimeConfig, error)
 	UpdateRuntimeConfig(context.Context, RuntimeConfig) (RuntimeConfig, error)
@@ -61,6 +63,8 @@ type AdminStatus struct {
 	Accounts       AdminAccountCounts         `json:"accounts"`
 	Camoufox       camoufoxnative.Preparation `json:"camoufox"`
 	ChromeImport   bool                       `json:"chrome_import"`
+	// Android 表示程序是安卓版，管理页据此检查手机系统有没有暂停 Termux
+	Android bool `json:"android"`
 	// Transition 是生成服务正在进行的启动或停止步骤，没有时省略
 	// 启动：probe_proxies 检测代理池，wait_camoufox 等待 Camoufox 下载
 	// 启动续：wait_catalog 等待首个账户读取模型目录，start_prewarm 开始预热 WAA Worker
@@ -165,6 +169,7 @@ type AccessLog struct {
 	NonStream              bool
 	TrailingError          string
 	QueueWait              time.Duration
+	AttemptStart           time.Duration
 	Proof                  ProofTiming
 	UpstreamBytes          int64
 	Usage                  *aistudio.Usage
@@ -185,6 +190,8 @@ type AccessLog struct {
 	Method                 string
 	Path                   string
 	Model                  string
+	// ModelGroup 是请求经由的模型组名，直接调用单模型或映射别名时为空
+	ModelGroup             string
 	Account                string
 	Channel                string
 	FinishReason           string
@@ -197,7 +204,11 @@ type AccessLog struct {
 	// APIKey 是请求所用 API key 的标识，没有配置 key 时为空
 	APIKey string
 	// Searched 表示上游响应带有 Google 搜索依据
-	Searched bool
+	Searched          bool
+	OutputImages      int
+	OutputSongs       int
+	AudioSeconds      int64
+	AudioVideoSeconds int64
 }
 
 type AdminAccountCounts struct {
@@ -246,6 +257,8 @@ type AdminAccount struct {
 	// DeviceBoundSession 表示账户处于无本地 Chrome OAuth 与远程配对续签材料的设备绑定会话，约 2 小时内失效
 	// 判定依据为已持久化 device_bound 标记，或含 __Secure-1PSIDRTS、DBSC 载荷长度的 __Secure-1PSIDTS / __Secure-3PSIDTS
 	DeviceBoundSession bool `json:"device_bound_session,omitempty"`
+	// LoginExpiring 表示账户仍可使用，但续签材料已被 Google 拒绝，当前会话到期后需要重新登录
+	LoginExpiring bool `json:"login_expiring,omitempty"`
 	// MigratedModels 是账户目录中被 Google 迁移到任务接口的模型 ID，没有时省略
 	MigratedModels []string `json:"migrated_models,omitempty"`
 	// CallableModels 是账户按选号的同一判定可以调用的模型 ID，不看账户的启用、状态与冷却
@@ -413,13 +426,21 @@ type RuntimeConfig struct {
 	MaxHighDemandSwitches     string               `json:"max_high_demand_switches"`
 	UpstreamChannels          []string             `json:"upstream_channels"`
 	ModelMapping              string               `json:"model_mapping"`
+	ModelGroups               string               `json:"model_groups"`
 	ModelChannels             string               `json:"model_channels"`
 	ModelAccounts             string               `json:"model_accounts"`
 	APIKeyAccounts            string               `json:"api_key_accounts"`
 	WAABackend                string               `json:"waa_backend"`
-	CamoufoxHeaded            bool                 `json:"camoufox_headed"`
-	CamoufoxBrowserMode       string               `json:"camoufox_browser_mode"`
-	CamoufoxDisplayAvailable  bool                 `json:"camoufox_display_available"`
+	CamoufoxHeaded              bool                 `json:"camoufox_headed"`
+	CamoufoxBrowserMode         string               `json:"camoufox_browser_mode"`
+	CamoufoxPath                string               `json:"camoufox_path"`
+	CamoufoxVersion             string               `json:"camoufox_version"`
+	CamoufoxBuiltinVersion      string               `json:"camoufox_builtin_version"`
+	CamoufoxFirefoxMajor        int                  `json:"camoufox_firefox_major"`
+	CamoufoxActiveVersion       string               `json:"camoufox_active_version"`
+	CamoufoxVersionWarning      string               `json:"camoufox_version_warning"`
+	CamoufoxUnavailableFeatures []string             `json:"camoufox_unavailable_features,omitempty"`
+	CamoufoxDisplayAvailable    bool                 `json:"camoufox_display_available"`
 	MediaOutput               string               `json:"media_output"`
 	MediaBaseURL              string               `json:"media_base_url"`
 	BuildChatModels           bool                 `json:"build_chat_models"`
@@ -491,6 +512,8 @@ func (s *server) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/control/stop", s.handleStopService)
 	mux.HandleFunc("POST /api/control/restart", s.handleRestartService)
 	mux.HandleFunc("POST /api/camoufox/download", s.handleDownloadCamoufox)
+	mux.HandleFunc("GET /api/camoufox/versions", s.handleCamoufoxVersions)
+	mux.HandleFunc("GET /api/camoufox/local", s.handleCamoufoxLocal)
 	mux.HandleFunc("DELETE /api/logs", s.handleClearLogs)
 	mux.HandleFunc("GET /api/config", s.handleRuntimeConfig)
 	mux.HandleFunc("PUT /api/config", s.handleUpdateRuntimeConfig)
@@ -675,6 +698,24 @@ func (s *server) handleDownloadCamoufox(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *server) handleCamoufoxVersions(w http.ResponseWriter, r *http.Request) {
+	catalog, err := s.config.Admin.CamoufoxVersions(r.Context())
+	if err != nil {
+		writeAdminError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, catalog)
+}
+
+func (s *server) handleCamoufoxLocal(w http.ResponseWriter, r *http.Request) {
+	catalog, err := s.config.Admin.CamoufoxLocal(r.Context())
+	if err != nil {
+		writeAdminUpstreamError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, catalog)
 }
 
 func (s *server) handleStopService(w http.ResponseWriter, r *http.Request) {
@@ -865,7 +906,7 @@ func writeAdminUpstreamError(w http.ResponseWriter, err error) {
 	writeAdminError(w, statusFromError(err), codeFromError(err, "upstream_error"), err.Error())
 }
 
-// handleI18nMessages 只读返回指定语言的服务文案翻译表，按内容 ETag 支持 304 条件缓存，接受 gzip 时直接透传内嵌压缩字节
+// handleI18nMessages 只读返回指定语言的服务文案翻译表，按内容 ETag 支持 304 条件缓存
 func (s *server) handleI18nMessages(w http.ResponseWriter, r *http.Request) {
 	locale := r.PathValue("locale")
 	header := w.Header()
@@ -883,12 +924,12 @@ func (s *server) handleI18nMessages(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("{}"))
 		return
 	}
-	gz, ok := i18n.MessagesGzip(locale)
+	raw, ok := i18n.Messages(locale)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	etag := webui.WeakETag(gz)
+	etag := webui.WeakETag(raw)
 	header.Add("Vary", "Accept-Encoding")
 	header.Set("ETag", etag)
 	if webui.ETagMatches(r.Header.Get("If-None-Match"), etag) {
@@ -896,16 +937,8 @@ func (s *server) handleI18nMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if webui.AcceptsEncoding(r.Header.Get("Accept-Encoding"), "gzip") {
+		raw, _ = i18n.MessagesGzip(locale)
 		header.Set("Content-Encoding", "gzip")
-		header.Set("Content-Length", strconv.Itoa(len(gz)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(gz)
-		return
-	}
-	raw, ok := i18n.Messages(locale)
-	if !ok {
-		http.NotFound(w, r)
-		return
 	}
 	header.Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)

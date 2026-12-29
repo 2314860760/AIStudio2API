@@ -1,6 +1,7 @@
 package aistudio
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -369,7 +370,8 @@ func EncodeBidiSetupRequest(request BidiRequest, runtime RequestContext) ([]byte
 		setup[2] = []any{[]any{[]any{nil, request.SystemInstruction}}}
 		bindingParts = append(bindingParts, request.SystemInstruction)
 	}
-	tools, toolParts, err := encodeBidiTools(request.Tools, request.GoogleSearch)
+	toWire, _ := buildFunctionNameMap(request.Tools)
+	tools, toolParts, err := encodeBidiTools(request.Tools, request.GoogleSearch, toWire)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -430,12 +432,13 @@ func EncodeBidiSetupRequest(request BidiRequest, runtime RequestContext) ([]byte
 }
 
 // encodeBidiTools 编码 Live 的工具列表，返回工具数组与 WAA 绑定串中各工具的文本
-func encodeBidiTools(declarations []FunctionDeclaration, googleSearch bool) ([]any, []string, error) {
+func encodeBidiTools(declarations []FunctionDeclaration, googleSearch bool, names map[string]string) ([]any, []string, error) {
 	tools := []any{}
 	var parts []string
 	if len(declarations) > 0 {
 		encodedDeclarations := make([]any, 0, len(declarations))
 		for _, declaration := range declarations {
+			declaration.Name = mapWireFunctionName(names, declaration.Name)
 			encoded, err := encodeFunctionDeclaration(declaration)
 			if err != nil {
 				return nil, nil, fmt.Errorf("编码 bidi function declaration: %w", err)
@@ -624,8 +627,8 @@ func EncodeBidiActivityEndRequest() ([]byte, int, string, error) {
 	return body, proofAt, "", nil
 }
 
-// EncodeBidiToolResponseRequest 编码客户端函数响应帧（wire[3] toolResponse field 2）
-func EncodeBidiToolResponseRequest(results []FunctionResult) ([]byte, int, string, error) {
+// encodeBidiToolResponseRequestWithNames 编码客户端函数响应帧（wire[3] toolResponse field 2），函数名按 names 换为上游名称
+func encodeBidiToolResponseRequestWithNames(results []FunctionResult, names map[string]string) ([]byte, int, string, error) {
 	if err := validateBidiToolResponses(results); err != nil {
 		return nil, 0, "", err
 	}
@@ -635,7 +638,7 @@ func EncodeBidiToolResponseRequest(results []FunctionResult) ([]byte, int, strin
 		if err != nil {
 			return nil, 0, "", fmt.Errorf("%w: bidi function response content %v", ErrInvalidArgument, err)
 		}
-		entry := []any{result.Name, response, result.ID}
+		entry := []any{mapWireFunctionName(names, result.Name), response, result.ID}
 		if result.WillContinue {
 			// FunctionResponse field 4 为 willContinue，官网写为 1
 			entry = append(entry, int64(1))
@@ -729,7 +732,8 @@ func EncodeBidiContextUpdateRequest(update BidiContextUpdate) ([]byte, int, stri
 		}
 	}
 	if update.UpdateTools {
-		tools, toolParts, err := encodeBidiTools(update.Tools, update.GoogleSearch)
+		toWire, _ := buildFunctionNameMap(update.Tools)
+		tools, toolParts, err := encodeBidiTools(update.Tools, update.GoogleSearch, toWire)
 		if err != nil {
 			return nil, 0, "", err
 		}
@@ -797,8 +801,9 @@ func parseWebChannelPayload(raw json.RawMessage, decode func(message []json.RawM
 	return events, nil
 }
 
-// bidiStatusHTTP 是 WebChannel 状态帧中 google.rpc.Code 错误码对应的 HTTP 状态
+// bidiStatusHTTP 是 WebChannel 状态帧中 google.rpc.Code 0 至 16 对应的 HTTP 状态
 var bidiStatusHTTP = map[int64]int{
+	0: http.StatusOK, 1: 499,
 	2: http.StatusInternalServerError, 3: http.StatusBadRequest, 4: http.StatusGatewayTimeout, 5: http.StatusNotFound,
 	6: http.StatusConflict, 7: http.StatusForbidden, 8: http.StatusTooManyRequests, 9: http.StatusBadRequest,
 	10: http.StatusConflict, 11: http.StatusBadRequest, 12: http.StatusNotImplemented, 13: http.StatusInternalServerError,
@@ -858,6 +863,12 @@ func parseBidiStatusPayload(raw json.RawMessage) (BidiEvent, bool, error) {
 			Method: "BidiGenerateContent", Path: "$.__sm__.status[0][0][0]",
 			Detail: fmt.Sprintf("未识别的状态码 %d", code), Raw: cloneRaw(raw),
 		}
+	}
+	if code == 0 {
+		return BidiEvent{Kind: BidiEventClosed, Raw: cloneRaw(raw)}, true, nil
+	}
+	if code == 1 {
+		return BidiEvent{Kind: BidiEventGoAway, TimeLeft: "0s", Raw: cloneRaw(raw)}, true, nil
 	}
 	return BidiEvent{
 		Kind: BidiEventError,
@@ -1124,29 +1135,17 @@ func parseBidiTranscription(raw json.RawMessage, evidence json.RawMessage) (Bidi
 		return BidiTranscription{}, withBidiMethod(err)
 	}
 	transcription := BidiTranscription{}
-	if text := rawAt(values, 0); !isJSONNull(text) {
-		transcription.Text, err = rawString(text, "$transcription[0]", evidence)
-		if err != nil {
-			return BidiTranscription{}, withBidiMethod(err)
-		}
+	if transcription.Text, err = optionalStringField(values, 0, "$transcription", evidence); err != nil {
+		return BidiTranscription{}, withBidiMethod(err)
 	}
-	if finished := rawAt(values, 1); !isJSONNull(finished) {
-		transcription.Finished, err = rawBool(finished, "$transcription[1]", evidence)
-		if err != nil {
-			return BidiTranscription{}, withBidiMethod(err)
-		}
+	if transcription.Finished, err = optionalField(values, 1, "$transcription", evidence, rawBool); err != nil {
+		return BidiTranscription{}, withBidiMethod(err)
 	}
-	if duration := rawAt(values, 2); !isJSONNull(duration) {
-		transcription.DurationMS, err = rawInt64(duration, "$transcription[2]", evidence)
-		if err != nil {
-			return BidiTranscription{}, withBidiMethod(err)
-		}
+	if transcription.DurationMS, err = optionalIntField(values, 2, "$transcription", evidence); err != nil {
+		return BidiTranscription{}, withBidiMethod(err)
 	}
-	if language := rawAt(values, 3); !isJSONNull(language) {
-		transcription.LanguageCode, err = rawString(language, "$transcription[3]", evidence)
-		if err != nil {
-			return BidiTranscription{}, withBidiMethod(err)
-		}
+	if transcription.LanguageCode, err = optionalStringField(values, 3, "$transcription", evidence); err != nil {
+		return BidiTranscription{}, withBidiMethod(err)
 	}
 	return transcription, nil
 }
@@ -1203,17 +1202,11 @@ func parseBidiSessionResumption(raw json.RawMessage, evidence json.RawMessage) (
 		return BidiEvent{}, withBidiMethod(err)
 	}
 	event := BidiEvent{Kind: BidiEventSessionResumption}
-	if token := rawAt(values, 0); !isJSONNull(token) {
-		event.SessionToken, err = rawString(token, "$message[7][0]", evidence)
-		if err != nil {
-			return BidiEvent{}, withBidiMethod(err)
-		}
+	if event.SessionToken, err = optionalStringField(values, 0, "$message[7]", evidence); err != nil {
+		return BidiEvent{}, withBidiMethod(err)
 	}
-	if resumable := rawAt(values, 1); !isJSONNull(resumable) {
-		event.Resumable, err = rawBool(resumable, "$message[7][1]", evidence)
-		if err != nil {
-			return BidiEvent{}, withBidiMethod(err)
-		}
+	if event.Resumable, err = optionalField(values, 1, "$message[7]", evidence, rawBool); err != nil {
+		return BidiEvent{}, withBidiMethod(err)
 	}
 	return event, nil
 }
@@ -1224,4 +1217,48 @@ func withBidiMethod(err error) error {
 
 func cloneRaw(raw json.RawMessage) json.RawMessage {
 	return append(json.RawMessage(nil), raw...)
+}
+
+// DecodeBidiUsage 解码 Live 上行事件 BidiEventUsage.Raw，兼容 MakerSuite 数组与 Gemini JSON 对象两种格式
+func DecodeBidiUsage(raw json.RawMessage) (Usage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return Usage{}, false
+	}
+	if trimmed[0] == '[' {
+		usage, ok, err := decodeUsage(trimmed, trimmed)
+		return usage, ok && err == nil
+	}
+	if trimmed[0] != '{' {
+		return Usage{}, false
+	}
+	var metadata struct {
+		PromptTokenCount        int64  `json:"promptTokenCount"`
+		CandidatesTokenCount    *int64 `json:"candidatesTokenCount"`
+		TotalTokenCount         int64  `json:"totalTokenCount"`
+		CachedContentTokenCount int64  `json:"cachedContentTokenCount"`
+		ThoughtsTokenCount      int64  `json:"thoughtsTokenCount"`
+		ToolUsePromptTokenCount int64  `json:"toolUsePromptTokenCount"`
+		UsageDetails
+	}
+	if err := json.Unmarshal(trimmed, &metadata); err != nil {
+		return Usage{}, false
+	}
+	if metadata.PromptTokenCount == 0 && metadata.TotalTokenCount == 0 {
+		return Usage{}, false
+	}
+	usage := Usage{
+		InputTokens: metadata.PromptTokenCount, CachedTokens: metadata.CachedContentTokenCount,
+		ReasoningTokens: metadata.ThoughtsTokenCount, ToolTokens: metadata.ToolUsePromptTokenCount,
+		TotalTokens: metadata.TotalTokenCount,
+	}
+	if metadata.CandidatesTokenCount != nil {
+		usage.OutputTokens = *metadata.CandidatesTokenCount
+	} else if usage.TotalTokens > 0 {
+		usage.OutputTokens = max(0, usage.TotalTokens-usage.InputTokens-usage.ReasoningTokens-usage.ToolTokens)
+	}
+	if details := metadata.UsageDetails; details.present() {
+		usage.Details = &details
+	}
+	return usage, true
 }

@@ -2,265 +2,331 @@
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import { api } from '@/api'
 import { useConsole } from '@/console'
-import { splitReason } from '@/cooldowns'
 import { useI18n, type TranslationKey } from '@/i18n'
 import {
-  pairTotals,
+  accountQuota,
+  accountRemaining,
+  modelQuota,
   poolAccounts,
   poolModels,
   quotaModel,
   recoveryRelative,
-  recoveryTime,
+  tierLimits,
   usableAccount,
   type QuotaEntry,
-  type QuotaStatus,
+  type QuotaUsage,
+  type TierLimit,
 } from '@/quota'
-import type { Account, Cooldown, Model, UsagePair } from '@/types'
-import DisclosureChevron from '../DisclosureChevron.vue'
+import type { Account, Cooldown, Model, QuotaModelSummary, QuotaReport, UsagePair } from '@/types'
 import HelpHint from '../HelpHint.vue'
 import UiCollapse from '../UiCollapse.vue'
 import UiIcon from '../UiIcon.vue'
-import { usageClock, useUsageFormat } from './format'
+import { usageClock } from './format'
 import { quotaDayStart } from './model'
+import QuotaList from './QuotaList.vue'
+import QuotaOthers from './QuotaOthers.vue'
+import { segments, type Detail, type Row } from './quotaRows'
+import { useQuotaText } from './quotaText'
 
 const props = defineProps<{
   accounts: Account[]
   cooldowns: Cooldown[]
   models: Model[]
-  // refreshKey 变化时重新读取今日用量
+  // refreshKey 变化时重新读取今日用量与配额趋势
   refreshKey: number
   // quotaDay 表示下方图表的时间范围已是配额日
   quotaDay: boolean
 }>()
 const emit = defineEmits<{ quotaDay: [] }>()
-const { t, locale, logText, errorText } = useI18n()
-const { integer, dateTime } = useUsageFormat()
+const { t, locale, errorText } = useI18n()
+const { fill, when } = useQuotaText()
 const clock = inject(usageClock, ref(Date.now()))
 
 // now 是取整到 5 秒的时钟，冷却到期后从统计中移出
 const now = computed(() => Math.floor(clock.value / 5000) * 5000)
 const dayStart = computed(() => quotaDayStart(new Date(now.value)).getTime())
 const pairs = shallowRef<UsagePair[]>([])
+const quotas = shallowRef<QuotaReport | null>(null)
 const pairsError = ref('')
+const quotasError = ref('')
+// errorOpen 记录展开了原因详情的提示
+const errorOpen = ref(new Set<'pairs' | 'quotas'>())
 const view = ref<'model' | 'account'>('model')
-const expanded = ref(new Set<string>())
-const shown = ref(new Set<string>())
-const showRest = ref(false)
+// loadSeq 是最近一次发出的读取序号，只采用这一次的结果
+let loadSeq = 0
 
-const segments: { status: QuotaStatus; color: string; label: () => string }[] = [
-  { status: 'available', color: 'bg-green-500', label: () => t('quota.statusAvailable') },
-  { status: 'cooling', color: 'bg-yellow-400', label: () => t('quota.statusCooling') },
-  { status: 'exhausted', color: 'bg-red-500', label: () => t('quota.statusExhausted') },
-  { status: 'unavailable', color: 'bg-line-strong', label: () => t('quota.statusUnavailable') },
-]
-
-// loadPairs 读取配额日至今的账户-模型统计，attempts=1 以计入全部上游尝试
+// loadPairs 并行读取配额日至今的尝试统计与太平洋配额日趋势及单账号用量
 async function loadPairs(): Promise<void> {
+  const seq = ++loadSeq
   const query = new URLSearchParams({
-    from: quotaDayStart(new Date()).toISOString(),
+    from: new Date(dayStart.value).toISOString(),
     to: new Date().toISOString(),
     attempts: '1',
   })
-  try {
-    pairs.value = await api.usagePairs(query)
+  const [pairResult, quotaResult] = await Promise.allSettled([
+    api.usagePairs(query),
+    api.usageQuotas(),
+  ])
+  if (seq !== loadSeq) return
+  if (pairResult.status === 'fulfilled') {
+    pairs.value = pairResult.value
     pairsError.value = ''
-  } catch (reason) {
-    pairsError.value = errorText(reason)
+  } else {
+    pairsError.value = errorText(pairResult.reason)
+  }
+  if (quotaResult.status === 'fulfilled') {
+    quotas.value = quotaResult.value
+    quotasError.value = ''
+  } else {
+    quotasError.value = errorText(quotaResult.reason)
   }
 }
 
+watch(
+  dayStart,
+  () => {
+    pairs.value = []
+    quotas.value = null
+  },
+  { flush: 'sync' },
+)
 watch([() => props.refreshKey, dayStart], () => void loadPairs(), { immediate: true })
 
-const { config } = useConsole()
-const pool = computed(() => poolModels(props.accounts, props.cooldowns, now.value, config.value))
+// sameQuota 判断两份账户在额度上没有差别：就绪与忙碌都算可用，忙闲变化不影响额度
+function sameQuota(left: Account, right: Account | undefined): boolean {
+  return (
+    left === right ||
+    (left.id === right?.id &&
+      left.label === right.label &&
+      left.benefit_tier === right.benefit_tier &&
+      (left.state === right.state || (usableAccount(left) && usableAccount(right))) &&
+      left.enabled === right.enabled &&
+      left.verification_required === right.verification_required &&
+      left.callable_models.join() === right.callable_models.join())
+  )
+}
 
-const todayByModel = computed(() =>
-  pairTotals(pairs.value, (pair) => quotaModel(pair.model, pool.value, config.value)),
+// quotaAccounts 是账户列表，额度没有差别时沿用原列表，状态推送不引起整个号池重算
+const quotaAccounts = computed<Account[]>((previous) =>
+  previous?.length === props.accounts.length &&
+  props.accounts.every((account, index) => sameQuota(account, previous[index]))
+    ? previous
+    : props.accounts,
 )
-const todayByAccount = computed(() => pairTotals(pairs.value, (pair) => pair.account))
-const todayByPair = computed(() =>
-  pairTotals(
-    pairs.value,
-    (pair) => `${pair.account}\n${quotaModel(pair.model, pool.value, config.value)}`,
-  ),
+
+const { config } = useConsole()
+const pool = computed(() =>
+  poolModels(quotaAccounts.value, props.cooldowns, now.value, config.value),
 )
+
+// addUsage 把一条尝试统计的成功次数与输入 Token 计入 key，汇总与明细同一口径
+function addUsage(map: Map<string, QuotaUsage>, key: string, pair: UsagePair): void {
+  const used = map.get(key) ?? { requests: 0, inputTokens: 0 }
+  used.requests += pair.succeeded
+  used.inputTokens += pair.input_tokens
+  map.set(key, used)
+}
+
+// today 是今日的用量：models 按模型汇总，accounts 以账户 ID 为键，值为该账户各模型的用量
+const today = computed(() => {
+  const models = new Map<string, QuotaUsage>()
+  const accounts = new Map<string, Map<string, QuotaUsage>>()
+  for (const pair of pairs.value) {
+    const model = quotaModel(pair.model, pool.value, config.value)
+    const own = accounts.get(pair.account) ?? new Map<string, QuotaUsage>()
+    accounts.set(pair.account, own)
+    addUsage(models, model, pair)
+    addUsage(own, model, pair)
+  }
+  return { models, accounts }
+})
 const names = computed(() => new Map(props.models.map((model) => [model.id, model.name])))
 const catalogOrder = computed(() => new Map(props.models.map((model, index) => [model.id, index])))
 
-// Detail 是展开明细中的一行：受限的账户（按模型看）或模型（按账户看）
-interface Detail {
-  key: string
-  label: string
-  entry: QuotaEntry
-  requests: number
-}
+const quotaByModel = computed(() => {
+  const map = new Map<string, QuotaModelSummary>()
+  for (const item of quotas.value?.models ?? []) map.set(item.id, item)
+  return map
+})
 
-// Row 是号池表格的一行：一个模型或一个账户的额度分布与今日用量
-interface Row {
-  id: string
-  name: string
-  // code 是名称下的灰字，模型名与 ID 不同时为模型 ID
-  code: string
-  // state 是账户本身不可用时的状态文字，其余为空
-  state: string
-  total: number
-  available: number
-  cooling: number
-  exhausted: number
-  unavailable: number
-  recovery: number
-  details: Detail[]
-  // rest 是展开明细的末行
-  rest: string
-  // requests 是今日请求数，决定默认显示与排序
-  requests: number
-}
+// limitsByModel 按号池模型归并各档位的每日限额观测，各组按时间先后排列
+const limitsByModel = computed(() => {
+  const map = new Map<string, TierLimit[]>()
+  for (const item of tierLimits(quotas.value?.limits ?? [], quotaAccounts.value)) {
+    const model = quotaModel(item.model, pool.value, config.value)
+    map.set(model, [...(map.get(model) ?? []), item])
+  }
+  for (const items of map.values()) items.sort((left, right) => left.time.localeCompare(right.time))
+  return map
+})
 
-function byRecovery(left: Detail, right: Detail): number {
-  return (
-    Date.parse(left.entry.cooldown!.until) - Date.parse(right.entry.cooldown!.until) ||
-    left.label.localeCompare(right.label)
+const noUsage: QuotaUsage = { requests: 0, inputTokens: 0 }
+
+const usageOf = (account: string, model: string) =>
+  today.value.accounts.get(account)?.get(model) ?? noUsage
+
+// searchDetail 是账户的 Google 搜索额度一行，今日没有声明过搜索且没有搜索冷却时为 undefined
+function searchDetail(account: Account): Detail | undefined {
+  const used = quotas.value?.searches.find((item) => item.account === account.id)
+  const cooldown = props.cooldowns.find(
+    (item) =>
+      item.channel === 'search' &&
+      item.account_id === account.id &&
+      Date.parse(item.until) > now.value,
   )
+  if (!used && !cooldown) return undefined
+  const requests = used?.requests ?? 0
+  const caps = {
+    reqCap: used?.limit ? { value: used.limit, estimated: false, since: 0 } : null,
+    tokenCap: null,
+  }
+  const status = !usableAccount(account) ? 'unavailable' : cooldown ? 'exhausted' : 'available'
+  return {
+    key: 'search',
+    label: t('quota.googleSearch'),
+    tier: account.benefit_tier,
+    status,
+    reason: reasonOf(account),
+    until: cooldown ? Date.parse(cooldown.until) : 0,
+    requests,
+    inputTokens: 0,
+    ...caps,
+    remaining: accountRemaining(caps, { requests, inputTokens: 0 }, 0, 0, status === 'exhausted'),
+  }
+}
+
+function byRecoveryOrUsage(left: Detail, right: Detail): number {
+  const lUntil = left.until || Infinity
+  const rUntil = right.until || Infinity
+  if (lUntil !== rUntil) return lUntil - rUntil
+  if (left.requests !== right.requests) return right.requests - left.requests
+  return left.label.localeCompare(right.label)
+}
+
+// reasonKeys 是账户不可用的原因在展开后窄栏里的短写法，没有列出的与账户状态同名
+const reasonKeys: Partial<Record<TranslationKey, TranslationKey>> = {
+  'state.auth_required': 'quota.reasonLogin',
+  'state.verification_required': 'quota.reasonVerify',
+  'state.restricted': 'quota.reasonRestricted',
+}
+
+function reasonOf(account: Account): string {
+  if (usableAccount(account)) return ''
+  const state = accountStateKey(account)
+  return t(reasonKeys[state] ?? state)
 }
 
 const modelRows = computed<Row[]>(() =>
   [...pool.value.values()].map((model) => {
-    const usage = todayByModel.value.get(model.id)
-    const name = names.value.get(model.id) ?? model.id
-    const details = model.entries
-      .filter((entry) => entry.status === 'cooling' || entry.status === 'exhausted')
-      .map((entry) => ({
-        key: entry.account.id,
-        label: entry.account.label,
-        entry,
-        requests: todayByPair.value.get(`${entry.account.id}\n${model.id}`)?.requests ?? 0,
-      }))
-      .sort(byRecovery)
+    const { accounts, ...quota } = modelQuota(
+      model.entries,
+      (account) => usageOf(account, model.id),
+      limitsByModel.value.get(model.id) ?? [],
+      quotaByModel.value.get(model.id),
+      now.value,
+    )
     return {
       ...model,
-      name,
-      code: name === model.id ? '' : model.id,
+      ...quota,
+      name: names.value.get(model.id) ?? model.id,
+      tier: '',
       state: '',
-      details,
-      rest: modelRest(model.available, model.unavailable, model.entries),
-      requests: usage?.requests ?? 0,
+      requests: today.value.models.get(model.id)?.requests ?? 0,
+      inputTokens: today.value.models.get(model.id)?.inputTokens ?? 0,
+      details: model.entries.map(({ account, status, cooldown }, index) => ({
+        key: account.id,
+        label: account.label,
+        tier: account.benefit_tier,
+        status,
+        reason: reasonOf(account),
+        until: cooldown && status !== 'unavailable' ? Date.parse(cooldown.until) : 0,
+        ...accounts[index]!,
+      })),
     }
   }),
 )
 
-const active = (row: Row) => row.requests > 0 || row.cooling + row.exhausted > 0
+const catalogOf = (row: Row) => catalogOrder.value.get(row.id) ?? Infinity
 
-const activeRows = computed(() =>
-  modelRows.value
-    .filter(active)
-    .sort(
-      (left, right) =>
-        (right.cooling + right.exhausted) / right.total -
-          (left.cooling + left.exhausted) / left.total ||
-        right.requests - left.requests ||
-        (catalogOrder.value.get(left.id) ?? Infinity) -
-          (catalogOrder.value.get(right.id) ?? Infinity),
-    ),
-)
-
+// listed 判断一个模型是否逐行列出：今天有请求、有账户受限，或知道剩余次数
+const listed = (row: Row) =>
+  row.requests > 0 || row.cooling + row.exhausted > 0 || row.remaining !== null
+const activeRows = computed(() => modelRows.value.filter(listed))
 const restRows = computed(() =>
   modelRows.value
-    .filter((row) => !active(row))
-    .sort(
-      (left, right) =>
-        (catalogOrder.value.get(left.id) ?? Infinity) -
-        (catalogOrder.value.get(right.id) ?? Infinity),
-    ),
+    .filter((row) => !listed(row))
+    .sort((left, right) => catalogOf(left) - catalogOf(right)),
 )
 
+// entriesByAccount 是每个账户能调用的模型及其额度状态，键依次为账户 ID 与模型 ID
+const entriesByAccount = computed(() => {
+  const map = new Map<string, Map<string, QuotaEntry>>()
+  for (const model of pool.value.values())
+    for (const entry of model.entries) {
+      const own = map.get(entry.account.id) ?? new Map<string, QuotaEntry>()
+      map.set(entry.account.id, own.set(model.id, entry))
+    }
+  return map
+})
+
+// limited 是一个账户上受限的模型数
+const limited = (row: Row) => row.cooling + row.exhausted
+
 const accountRows = computed<Row[]>(() =>
-  poolAccounts(props.accounts, props.cooldowns, now.value, config.value)
-    .map((row) => {
-      const { account } = row
-      const usage = todayByAccount.value.get(account.id)
-      const usable = usableAccount(account)
+  poolAccounts(quotaAccounts.value, props.cooldowns, now.value, config.value)
+    .map(({ account, entries: _, ...counts }) => {
+      const own = today.value.accounts.get(account.id)
+      const used = [...(own?.values() ?? [])]
       return {
-        ...row,
+        ...counts,
         id: account.id,
         name: account.label,
-        code: '',
-        state: usable ? '' : t(accountStateKey(account)),
-        details: row.entries.map((entry) => ({
-          key: entry.cooldown!.model_id,
-          label: names.value.get(entry.cooldown!.model_id) ?? entry.cooldown!.model_id,
-          entry,
-          requests:
-            todayByPair.value.get(`${account.id}\n${entry.cooldown!.model_id}`)?.requests ?? 0,
-        })),
-        rest:
-          row.available > 0 && row.entries.length > 0
-            ? t('quota.othersModels').replace('{count}', String(row.available))
-            : '',
-        requests: usage?.requests ?? 0,
+        tier: account.benefit_tier === 'Unknown' ? '' : account.benefit_tier,
+        state: usableAccount(account) ? '' : t(accountStateKey(account)),
+        requests: used.reduce((sum, item) => sum + item.requests, 0),
+        inputTokens: used.reduce((sum, item) => sum + item.inputTokens, 0),
+        capChange: 0,
+        remaining: null,
+        partial: false,
+        runwayMinutes: null,
+        details: [...(entriesByAccount.value.get(account.id) ?? [])]
+          .map(([id, { status, cooldown }]) => ({
+            key: id,
+            label: names.value.get(id) ?? id,
+            tier: account.benefit_tier,
+            status,
+            reason: reasonOf(account),
+            until: cooldown && status !== 'unavailable' ? Date.parse(cooldown.until) : 0,
+            ...accountQuota(
+              account,
+              status,
+              usageOf(account.id, id),
+              limitsByModel.value.get(id) ?? [],
+              quotaByModel.value.get(id),
+              now.value,
+            ),
+          }))
+          .sort(byRecoveryOrUsage),
+        search: searchDetail(account),
       }
     })
     .sort(
       (left, right) =>
         Number(left.state !== '') - Number(right.state !== '') ||
-        right.cooling + right.exhausted - (left.cooling + left.exhausted) ||
-        right.requests - left.requests ||
+        limited(right) - limited(left) ||
         left.name.localeCompare(right.name),
     ),
 )
 
-const visibleRows = computed(() =>
-  view.value === 'account'
-    ? accountRows.value
-    : showRest.value
-      ? [...activeRows.value, ...restRows.value]
-      : activeRows.value,
+const usable = computed(() => quotaAccounts.value.filter(usableAccount).length)
+// resetAt 是每日限额恢复的毫秒时间戳，顺延 25 小时再取配额日起点，覆盖太平洋夏令时回拨形成的 25 小时日
+const resetAt = computed(() => quotaDayStart(new Date(dayStart.value + 90_000_000)).getTime())
+const resetText = computed(() =>
+  fill(t('quota.resets'), {
+    time: when(resetAt.value, now.value),
+    relative: recoveryRelative(resetAt.value, now.value, locale.value),
+  }),
 )
-
-const usable = computed(() => props.accounts.filter(usableAccount).length)
-
-const summary = computed(() => {
-  const reset = dayStart.value + 86_400_000
-  // 顺延 25 小时再取配额日起点，覆盖太平洋夏令时回拨形成的 25 小时日
-  const next = quotaDayStart(new Date(reset + 3_600_000)).getTime()
-  return [
-    t('quota.quotaDay')
-      .replace('{start}', dateTime(new Date(dayStart.value)))
-      .replace('{reset}', dateTime(new Date(next)))
-      .replace('{relative}', recoveryRelative(next, now.value, locale.value)),
-    t('quota.accounts')
-      .replace('{total}', String(props.accounts.length))
-      .replace('{usable}', String(usable.value)),
-  ].join(' · ')
-})
-
-function barTitle(row: Row): string {
-  return t('quota.barHelp')
-    .replace('{available}', String(row.available))
-    .replace('{cooling}', String(row.cooling))
-    .replace('{exhausted}', String(row.exhausted))
-    .replace('{unavailable}', String(row.unavailable))
-}
-
-function modelRest(available: number, unavailable: number, entries: QuotaEntry[]): string {
-  const parts =
-    available > 0 ? [t('quota.othersAvailable').replace('{count}', String(available))] : []
-  if (unavailable > 0) {
-    const states = new Map<string, number>()
-    for (const entry of entries) {
-      if (entry.status !== 'unavailable') continue
-      const label = t(accountStateKey(entry.account))
-      states.set(label, (states.get(label) ?? 0) + 1)
-    }
-    parts.push(
-      t('quota.othersUnavailable')
-        .replace('{count}', String(unavailable))
-        .replace('{states}', [...states].map(([label, count]) => `${label} ${count}`).join('、')),
-    )
-  }
-  return parts.join('；')
-}
-
-const expandable = (row: Row) => row.cooling + row.exhausted > 0
 
 function accountStateKey(account: Account): TranslationKey {
   if (!account.enabled) return 'state.disabled'
@@ -269,46 +335,36 @@ function accountStateKey(account: Account): TranslationKey {
   return `state.${account.state}`
 }
 
-function entryLabel(entry: QuotaEntry): string {
-  const category = splitReason(entry.cooldown?.reason).category
-  const status =
-    entry.status === 'exhausted' ? t('quota.statusExhausted') : t('quota.statusCooling')
-  return category ? `${status} · ${logText(category)}` : status
+function toggleError(kind: 'pairs' | 'quotas'): void {
+  const next = new Set(errorOpen.value)
+  if (next.has(kind)) next.delete(kind)
+  else next.add(kind)
+  errorOpen.value = next
 }
 
-// entryTone 返回明细中额度状态徽标的色调，与用量记录的结果徽标一致
-function entryTone(entry: QuotaEntry): string {
-  return entry.status === 'exhausted'
-    ? 'bg-red-500/15 text-red-300'
-    : 'bg-yellow-500/15 text-yellow-300'
-}
-
-function toggleRow(id: string): void {
-  const next = new Set(expanded.value)
-  if (next.has(id)) next.delete(id)
-  else {
-    next.add(id)
-    shown.value = new Set(shown.value).add(id)
-  }
-  expanded.value = next
-}
-
-// hideRow 在收起动画结束后卸载明细行，期间重新展开则保留
-function hideRow(id: string): void {
-  if (expanded.value.has(id)) return
-  const next = new Set(shown.value)
-  next.delete(id)
-  shown.value = next
-}
+const errors = computed(() =>
+  [
+    { kind: 'pairs' as const, text: t('quota.pairsFailed'), detail: pairsError.value },
+    { kind: 'quotas' as const, text: t('quota.quotasFailed'), detail: quotasError.value },
+  ].filter((item) => item.detail !== ''),
+)
 </script>
 
 <template>
-  <section class="min-w-0 rounded-lg border border-line bg-panel" :aria-label="t('quota.title')">
-    <header class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-4 py-3">
-      <h3 class="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
+  <section
+    class="@container min-w-0 rounded-lg border border-line bg-panel"
+    :aria-label="t('quota.title')"
+  >
+    <header class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-3">
+      <h3
+        class="group/row flex items-center gap-1.5 text-sm font-semibold whitespace-nowrap text-gray-200"
+      >
         {{ t('quota.title') }}
         <HelpHint :label="t('quota.title')">{{ t('quota.help') }}</HelpHint>
       </h3>
+      <span class="text-xs text-gray-500 tabular-nums @max-xl:order-1 @max-xl:basis-full">{{
+        fill(t('quota.usableAccounts'), { usable, total: accounts.length })
+      }}</span>
       <div
         class="ml-auto inline-flex rounded-md border border-line bg-canvas p-0.5"
         role="radiogroup"
@@ -320,233 +376,80 @@ function hideRow(id: string): void {
           type="button"
           role="radio"
           :aria-checked="view === item"
-          class="rounded px-2.5 py-0.5 text-xs transition-colors"
+          class="rounded px-2.5 py-0.5 text-xs whitespace-nowrap transition-colors"
           :class="view === item ? 'bg-raised text-white' : 'text-gray-400 hover:text-gray-200'"
           @click="view = item"
         >
           {{ t(item === 'model' ? 'quota.byModel' : 'quota.byAccount') }}
         </button>
       </div>
-      <div class="flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <span class="min-w-0 text-gray-500 tabular-nums">{{ summary }}</span>
+      <div class="flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-xs @max-xl:order-1">
+        <span class="text-gray-500 tabular-nums">{{ resetText }}</span>
         <button
           v-if="!quotaDay"
           type="button"
-          class="text-blue-400 hover:text-blue-300"
+          class="text-left text-blue-400 hover:text-blue-300"
           @click="emit('quotaDay')"
         >
           {{ t('quota.showQuotaDay') }}
         </button>
         <ul
-          class="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-gray-400"
+          class="ml-auto flex flex-wrap items-center gap-x-3 text-gray-500 @max-xl:ml-0"
           :aria-label="t('quota.legend')"
         >
           <li v-for="segment in segments" :key="segment.status" class="flex items-center gap-1.5">
             <span class="size-2 rounded-full" :class="segment.color" aria-hidden="true"></span>
-            {{ segment.label() }}
+            {{ t(segment.label) }}
           </li>
         </ul>
       </div>
     </header>
-    <p
-      v-if="pairsError"
+    <div
+      v-for="item in errors"
+      :key="item.kind"
       role="alert"
-      class="flex items-center gap-2 border-b border-line px-4 py-2 text-xs text-red-300"
+      class="border-b border-line px-4 py-2 text-xs text-red-300"
     >
-      <UiIcon name="warning" :size="13" />
-      <span class="min-w-0 flex-1 truncate">{{
-        t('quota.pairsFailed').replace('{detail}', pairsError)
-      }}</span>
-      <button
-        type="button"
-        class="rounded border border-red-500/40 px-2 py-0.5 hover:bg-red-500/10"
-        @click="loadPairs"
-      >
-        {{ t('usage.retry') }}
-      </button>
-    </p>
+      <div class="flex items-center gap-2">
+        <UiIcon name="warning" :size="13" />
+        <span class="min-w-0 flex-1 truncate">{{ item.text }}</span>
+        <button
+          type="button"
+          class="text-red-300/80 hover:text-red-200"
+          :aria-expanded="errorOpen.has(item.kind)"
+          @click="toggleError(item.kind)"
+        >
+          {{ t('logs.details') }}
+        </button>
+        <button
+          type="button"
+          class="rounded border border-red-500/40 px-2 py-0.5 hover:bg-red-500/10"
+          @click="loadPairs"
+        >
+          {{ t('usage.retry') }}
+        </button>
+      </div>
+      <UiCollapse :open="errorOpen.has(item.kind)">
+        <p
+          class="mt-1.5 max-h-20 overflow-y-auto pl-5 break-all whitespace-pre-wrap text-red-300/80"
+        >
+          {{ item.detail }}
+        </p>
+      </UiCollapse>
+    </div>
     <p v-if="accounts.length === 0" class="px-4 py-6 text-center text-xs text-gray-500">
       {{ t('quota.noAccounts') }}
     </p>
+    <QuotaList
+      v-else-if="view === 'account'"
+      view="account"
+      :rows="accountRows"
+      :now="now"
+      :reset="resetAt"
+    />
     <template v-else>
-      <div class="max-h-[min(26rem,48vh)] overflow-auto [scrollbar-gutter:stable]">
-        <table class="w-full text-left text-xs whitespace-nowrap sm:min-w-[31rem]">
-          <thead class="sticky top-0 z-10 bg-panel align-bottom text-gray-500">
-            <tr>
-              <th scope="col" class="px-4 py-2 font-normal">
-                {{ t(view === 'model' ? 'quota.model' : 'quota.account') }}
-              </th>
-              <th
-                scope="col"
-                class="px-2 py-2 font-normal break-keep whitespace-normal sm:whitespace-nowrap sm:w-32"
-              >
-                {{ t(view === 'model' ? 'quota.available' : 'quota.availableModels') }}
-              </th>
-              <th
-                scope="col"
-                class="px-2 py-2 text-right font-normal break-keep whitespace-normal sm:whitespace-nowrap max-sm:hidden sm:w-14"
-              >
-                {{ t('quota.statusCooling') }}
-              </th>
-              <th
-                scope="col"
-                class="px-2 py-2 text-right font-normal break-keep whitespace-normal sm:whitespace-nowrap max-sm:hidden sm:w-14"
-              >
-                {{ t('quota.statusExhausted') }}
-              </th>
-              <th
-                scope="col"
-                class="py-2 pr-4 pl-2 font-normal break-keep whitespace-normal sm:whitespace-nowrap sm:w-36"
-              >
-                {{ t('quota.recovery') }}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-if="visibleRows.length === 0" class="border-t border-line/60">
-              <td colspan="5" class="px-4 py-5 text-center text-gray-500">{{ t('quota.idle') }}</td>
-            </tr>
-            <template v-for="row in visibleRows" :key="row.id">
-              <tr
-                class="border-t border-line/60 text-gray-300"
-                :class="expandable(row) ? 'cursor-pointer hover:bg-raised/40' : ''"
-                @click="expandable(row) && toggleRow(row.id)"
-              >
-                <th scope="row" class="w-full max-w-0 min-w-24 px-4 py-2 font-normal">
-                  <div class="flex items-center gap-1.5">
-                    <button
-                      v-if="expandable(row)"
-                      type="button"
-                      class="flex size-4 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-raised hover:text-white"
-                      :aria-expanded="expanded.has(row.id)"
-                      :aria-label="`${expanded.has(row.id) ? t('usage.hideBreakdown') : t('usage.showBreakdown')}: ${row.name}`"
-                      @click.stop="toggleRow(row.id)"
-                    >
-                      <DisclosureChevron :open="expanded.has(row.id)"
-                        ><UiIcon name="chevronRight" :size="12"
-                      /></DisclosureChevron>
-                    </button>
-                    <span v-else class="w-4 shrink-0"></span>
-                    <div class="min-w-0 flex-1">
-                      <span v-tooltip.overflow="row.name" class="block truncate text-gray-200">{{
-                        row.name
-                      }}</span>
-                      <code
-                        v-if="row.code"
-                        v-tooltip.overflow="row.code"
-                        class="block truncate text-gray-500"
-                        >{{ row.code }}</code
-                      >
-                    </div>
-                  </div>
-                </th>
-                <td class="px-2 py-2">
-                  <div class="flex items-center gap-2.5">
-                    <div
-                      v-tooltip="barTitle(row)"
-                      class="flex h-2 w-14 shrink-0 gap-px overflow-hidden rounded-full bg-raised max-sm:hidden"
-                      role="img"
-                      :aria-label="barTitle(row)"
-                    >
-                      <span
-                        v-for="segment in segments"
-                        v-show="row[segment.status] > 0"
-                        :key="segment.status"
-                        :class="segment.color"
-                        :style="{ flexGrow: row[segment.status] }"
-                      ></span>
-                    </div>
-                    <span v-if="row.state" class="rounded bg-gray-500/15 px-1.5 text-gray-300">{{
-                      row.state
-                    }}</span>
-                    <span v-else class="tabular-nums"
-                      ><span
-                        class="font-semibold"
-                        :class="row.available === 0 ? 'text-red-400' : 'text-gray-200'"
-                        >{{ row.available }}</span
-                      ><span class="text-gray-500"> / {{ row.total }}</span></span
-                    >
-                  </div>
-                </td>
-                <td
-                  class="px-2 py-2 text-right tabular-nums max-sm:hidden"
-                  :class="row.cooling ? 'text-yellow-300' : 'text-gray-600'"
-                >
-                  {{ row.cooling || '—' }}
-                </td>
-                <td
-                  class="px-2 py-2 text-right tabular-nums max-sm:hidden"
-                  :class="row.exhausted ? 'text-red-400' : 'text-gray-600'"
-                >
-                  {{ row.exhausted || '—' }}
-                </td>
-                <td class="py-2 pr-4 pl-2 tabular-nums">
-                  <template v-if="row.recovery">
-                    <span class="text-gray-200">{{ recoveryTime(row.recovery, now, locale) }}</span>
-                    <span class="ml-1.5 text-gray-500 max-sm:hidden">{{
-                      recoveryRelative(row.recovery, now, locale)
-                    }}</span>
-                  </template>
-                  <span v-else class="text-gray-600">—</span>
-                </td>
-              </tr>
-              <tr v-if="shown.has(row.id)" class="bg-canvas/60">
-                <td colspan="5" class="p-0">
-                  <UiCollapse :open="expanded.has(row.id)" @closed="hideRow(row.id)">
-                    <ul
-                      class="max-h-56 overflow-y-auto py-1 pr-4 pl-4 [scrollbar-gutter:stable] sm:pl-11"
-                    >
-                      <li
-                        v-for="detail in row.details"
-                        :key="detail.key"
-                        class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 py-1.5 text-gray-400 sm:grid-cols-[minmax(0,16rem)_auto_minmax(0,1fr)]"
-                      >
-                        <span v-tooltip.overflow="detail.label" class="truncate text-gray-200">{{
-                          detail.label
-                        }}</span>
-                        <span
-                          class="justify-self-start rounded px-1.5 py-0.5"
-                          :class="entryTone(detail.entry)"
-                          >{{ entryLabel(detail.entry) }}</span
-                        >
-                        <span class="truncate tabular-nums max-sm:col-span-2">
-                          {{
-                            t('quota.recoversAt').replace(
-                              '{time}',
-                              recoveryTime(Date.parse(detail.entry.cooldown!.until), now, locale),
-                            )
-                          }}
-                          <span class="ml-1 text-gray-500">{{
-                            recoveryRelative(Date.parse(detail.entry.cooldown!.until), now, locale)
-                          }}</span>
-                          <span v-if="detail.requests" class="ml-3 text-gray-500">{{
-                            t('quota.accountToday').replace('{count}', integer(detail.requests))
-                          }}</span>
-                        </span>
-                      </li>
-                      <li v-if="row.rest" class="py-1.5 text-gray-500">{{ row.rest }}</li>
-                    </ul>
-                  </UiCollapse>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-      </div>
-      <button
-        v-if="view === 'model' && restRows.length > 0"
-        type="button"
-        class="flex w-full items-center justify-center gap-1 border-t border-line px-4 py-2 text-xs text-gray-400 hover:bg-raised/40 hover:text-gray-200"
-        :aria-expanded="showRest"
-        @click="showRest = !showRest"
-      >
-        {{
-          showRest
-            ? t('quota.hideRest')
-            : t('quota.showRest').replace('{count}', String(restRows.length))
-        }}
-        <UiIcon name="chevronDown" :size="12" :class="showRest ? 'rotate-180' : ''" />
-      </button>
+      <QuotaList view="model" :rows="activeRows" :now="now" :reset="resetAt" />
+      <QuotaOthers v-if="restRows.length > 0" :rows="restRows" />
     </template>
   </section>
 </template>

@@ -78,6 +78,12 @@ func TestLoadInvalidValueUsesDefault(t *testing.T) {
 
 // TestEnvironmentKeepsSavedFile 核对环境变量决定的项按环境变量生效，保存时保留 .env 中原有的值
 func TestEnvironmentKeepsSavedFile(t *testing.T) {
+	for _, key := range []string{"CAMOUFOX_PATH", "CAMOUFOX_VERSION"} {
+		if orig, ok := os.LookupEnv(key); ok {
+			_ = os.Unsetenv(key)
+			t.Cleanup(func() { _ = os.Setenv(key, orig) })
+		}
+	}
 	path := writeTestEnv(t, "ROUTING_STRATEGY=fill-first\n")
 	t.Setenv("ROUTING_STRATEGY", "round-robin")
 	saved, err := Load(path)
@@ -212,5 +218,31 @@ func TestCamoufoxAdvancedConfigLoadSaveAndInvalid(t *testing.T) {
 	slices.Sort(invalidKeys)
 	if !slices.Equal(invalidKeys, []string{"CAMOUFOX_BROWSER_MODE=pool", "CAMOUFOX_HEADED=maybe"}) {
 		t.Fatalf("invalid = %v", invalidKeys)
+	}
+}
+
+// TestExampleEnvMatchesDefaults 核对 .env.example 列出全部配置键，原样用作 .env 时没有无效项且各项等于默认值
+func TestExampleEnvMatchesDefaults(t *testing.T) {
+	path := filepath.Join("..", "..", ".env.example")
+	content := "\n" + strings.ReplaceAll(readTestEnv(t, path), "\r\n", "\n")
+	for _, field := range configFields {
+		if !strings.Contains(content, "\n"+field.key+"=") && !strings.Contains(content, "\n# "+field.key+"=") {
+			t.Errorf(".env.example 没有 %s", field.key)
+		}
+		t.Setenv(field.key, "")
+		os.Unsetenv(field.key)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range cfg.Invalid {
+		t.Errorf("%s=%s 无效: %s", invalid.Key, invalid.Value, invalid.Reason)
+	}
+	values, defaults := cfg.envValues(), Default().envValues()
+	for _, field := range configFields {
+		if values[field.key] != defaults[field.key] {
+			t.Errorf("%s=%q，默认值为 %q", field.key, values[field.key], defaults[field.key])
+		}
 	}
 }

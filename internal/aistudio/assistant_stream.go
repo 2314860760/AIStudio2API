@@ -294,7 +294,8 @@ func (d *AssistantStreamDecoder) decodeStep(raw json.RawMessage, path string, ev
 	}
 	if failure := rawAt(step, 5); !isJSONNull(failure) {
 		failed, hasDetail, err := decodeAssistantFailure(method, failure, path+"[5]", evidence)
-		if err != nil {
+		var feedback *PromptFeedbackError
+		if err != nil && !errors.As(err, &feedback) {
 			return nil, err
 		}
 		if status == 3 {
@@ -304,6 +305,10 @@ func (d *AssistantStreamDecoder) decodeStep(raw json.RawMessage, path string, ev
 		if d.called {
 			d.stopped = true
 			return nil, nil
+		}
+		if feedback != nil {
+			d.pendingErr = nil
+			return nil, feedback
 		}
 		if hasDetail || d.Legacy {
 			d.pendingErr = nil
@@ -415,6 +420,9 @@ func decodeAssistantFailure(method string, raw json.RawMessage, path string, evi
 	if err != nil {
 		return nil, false, withMethod(err, method)
 	}
+	if strings.HasPrefix(message, "The prompt could not be submitted") {
+		return nil, true, &PromptFeedbackError{Reason: "prohibited_content", Message: message, Raw: cloneRaw(raw)}
+	}
 	failure := &RPCError{Method: method, StatusCode: http.StatusBadGateway, Message: "生成步骤失败: " + message}
 	denied := camoufoxnative.DenialForMessage(message) != nil
 	if denied {
@@ -515,12 +523,9 @@ func (d *AssistantStreamDecoder) decodePart(step int64, index int, raw json.RawM
 	if err != nil {
 		return nil, withMethod(err, method)
 	}
-	thought := false
-	if thoughtRaw := rawAt(part, 12); !isJSONNull(thoughtRaw) {
-		thought, err = rawBool(thoughtRaw, path+"[12]", evidence)
-		if err != nil {
-			return nil, withMethod(err, method)
-		}
+	thought, err := optionalField(part, 12, path, evidence, rawBool)
+	if err != nil {
+		return nil, withMethod(err, method)
 	}
 	emitted := d.emitted[step]
 	for len(emitted) <= index {

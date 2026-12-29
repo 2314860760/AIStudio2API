@@ -167,12 +167,12 @@ func (p *AccountPool) routeForLocked(accountID string, route InteractionRouting)
 	return route
 }
 
-// interactionModelRouteLocked 判断账户按自己的目录与发送方式设置经 Interaction 的模型目标发送 modelID（图片保持内联），调用方持有 p.mu
-func (p *AccountPool) interactionModelRouteLocked(account *Account, modelID string) bool {
+// interactionRouteLocked 判断账户按自己的目录与发送方式设置经 Interaction 接口发送 modelID（图片保持内联），调用方持有 p.mu
+func (p *AccountPool) interactionRouteLocked(account *Account, modelID string) bool {
 	modelID = strings.TrimPrefix(strings.TrimSpace(modelID), "models/")
 	for _, model := range account.Models {
 		if modelMatchesID(model, modelID) {
-			return p.routeForLocked(account.ID, interactionRouting(model, GenerationDefaults{}, ChannelPlayground)).IsModel()
+			return p.routeForLocked(account.ID, interactionRouting(model, GenerationDefaults{}, ChannelPlayground)).IsInteraction()
 		}
 	}
 	return false
@@ -217,14 +217,19 @@ func accountAllowed(allowed map[string]struct{}, accountID string) bool {
 	return ok
 }
 
-// ScopedSelection 把请求指定的账户、所用 API key 与模型绑定的账户并入选择，指定账户与绑定资源的选择不受模型绑定限制
+// ScopedSelection 把请求指定的账户、所用 API key 与单模型绑定的账户并入选择，指定账户与绑定资源的选择不受模型绑定限制
+// 模型组（Models 非空）只并入请求级 API key 限制，各成员的 MODEL_ACCOUNTS 与 build 专用账户限制在逐成员选号时分别判断
 func (p *AccountPool) ScopedSelection(ctx context.Context, selection AccountSelection) AccountSelection {
 	if selection.AccountID == "" {
 		selection.AccountID = contextAccount(ctx)
 	}
 	p.mu.Lock()
 	keyScope, keyBound := p.apiKeyAllowedLocked(ctx)
-	modelScope, modelBound := p.modelScopeLocked(selection.ModelID)
+	var modelScope []string
+	var modelBound bool
+	if len(selection.Models) == 0 {
+		modelScope, modelBound = p.modelScopeLocked(selection.ModelID)
+	}
 	p.mu.Unlock()
 	if keyBound {
 		selection.keyAllowed = keyScope
@@ -413,9 +418,85 @@ func (p *AccountPool) channelSupportsLocked(account *Account, channel Channel, s
 	}
 }
 
-// accountSupportsAnyChannelLocked 判断账户至少有一个可用通道支持选择，调用方持有 p.mu
-func (p *AccountPool) accountSupportsAnyChannelLocked(account *Account, selection AccountSelection) bool {
-	return p.accountSupportsChannelsLocked(account, p.selectionChannelsLocked(selection), selection)
+// selectionOptions 返回 selection 要评估的有序单模型选择；模型组逐项并入外层请求级限制，单模型直接返回自身
+func selectionOptions(selection AccountSelection) []AccountSelection {
+	if len(selection.Models) == 0 {
+		return []AccountSelection{selection}
+	}
+	options := make([]AccountSelection, len(selection.Models))
+	for i, opt := range selection.Models {
+		options[i] = effectiveOption(selection, opt)
+	}
+	return options
+}
+
+// effectiveOption 把外层请求级约束并入模型组成员选择，保留成员自身的模型、通道与 Drive 策略
+func effectiveOption(outer, opt AccountSelection) AccountSelection {
+	opt.ModelID = strings.TrimPrefix(strings.TrimSpace(opt.ModelID), "models/")
+	opt.Models = nil
+	opt.ModelAccessScope = ""
+	opt.AccountID = outer.AccountID
+	opt.ResourceID = outer.ResourceID
+	opt.AllowedAccountIDs = outer.AllowedAccountIDs
+	opt.keyAllowed = outer.keyAllowed
+	opt.Method = outer.Method
+	opt.Capability = outer.Capability
+	opt.RequestSize = outer.RequestSize
+	opt.IgnoreQuotaCooldown = outer.IgnoreQuotaCooldown
+	opt.anyTier = outer.anyTier
+	opt.anyState = outer.anyState
+	if outer.RequireDrive {
+		opt.RequireDrive = true
+	}
+	opt.CopyResourceID = outer.CopyResourceID
+	if outer.PlaygroundOnly {
+		opt.PlaygroundOnly = true
+		opt.PreferredChannel = ""
+	}
+	return opt
+}
+
+// modelAllowedForAccountLocked 判断 account 是否满足 opt 的 MODEL_ACCOUNTS 与 -build 专用账户限定，调用方持有 p.mu
+func (p *AccountPool) modelAllowedForAccountLocked(account *Account, opt AccountSelection) bool {
+	if opt.AccountID != "" || opt.ResourceID != "" || opt.ModelID == "" {
+		return true
+	}
+	scope, bound := p.modelScopeLocked(opt.ModelID)
+	return !bound || slices.Contains(scope, account.ID)
+}
+
+// accountOptionPickLocked 按顺序在 account 上寻找首个允许、受支持且（checkCooldown 为真时）未冷却的 (option, channel)
+// supported 为真表示至少有一个允许且受支持的 (option, channel)；全部冷却时返回最早恢复的冷却状态；driveSkipped 为真表示至少一个成员因缺少 Drive 被跳过
+func (p *AccountPool) accountOptionPickLocked(account *Account, selection AccountSelection, now time.Time, checkCooldown bool) (picked AccountSelection, channel Channel, earliest CooldownState, supported bool, driveSkipped bool) {
+	isGroup := len(selection.Models) > 0
+	for _, opt := range selectionOptions(selection) {
+		if isGroup && !p.modelAllowedForAccountLocked(account, opt) {
+			continue
+		}
+		if isGroup && !opt.anyState && opt.AccountID == "" && opt.ResourceID == "" &&
+			p.needsDriveLocked(account, opt) && p.driveRankLocked(account, now) == driveRankUnavailable {
+			driveSkipped = true
+			continue
+		}
+		scope := selectionAccessScope(opt)
+		for _, ch := range p.selectionChannelsLocked(opt) {
+			if !p.channelSupportsLocked(account, ch, opt) {
+				continue
+			}
+			supported = true
+			if !checkCooldown {
+				return opt, ch, CooldownState{}, true, driveSkipped
+			}
+			cooldown, active := selectionCooldown(account, ChannelCooldownScope(ch, scope), opt, now)
+			if !active {
+				return opt, ch, CooldownState{}, true, driveSkipped
+			}
+			if earliest.Until.IsZero() || cooldown.Until.Before(earliest.Until) {
+				earliest = cooldown
+			}
+		}
+	}
+	return AccountSelection{}, "", earliest, supported, driveSkipped
 }
 
 // accountSupportsChannelsLocked 判断账户在 channels 中至少有一个通道支持选择，调用方持有 p.mu
@@ -428,21 +509,17 @@ func (p *AccountPool) accountSupportsChannelsLocked(account *Account, channels [
 	return false
 }
 
+// accountSupportsAnyChannelLocked 判断账户至少有一个可用通道支持选择，调用方持有 p.mu
+func (p *AccountPool) accountSupportsAnyChannelLocked(account *Account, selection AccountSelection) bool {
+	_, _, _, supported, _ := p.accountOptionPickLocked(account, selection, time.Now(), false)
+	return supported
+}
+
 // accountChannelCooldownLocked 返回账户全部支持通道均冷却时最早恢复的冷却，调用方持有 p.mu
 func (p *AccountPool) accountChannelCooldownLocked(account *Account, selection AccountSelection, now time.Time) (CooldownState, bool) {
-	scope := selectionAccessScope(selection)
-	var earliest CooldownState
-	for _, channel := range p.selectionChannelsLocked(selection) {
-		if !p.channelSupportsLocked(account, channel, selection) {
-			continue
-		}
-		cooldown, active := selectionCooldown(account, ChannelCooldownScope(channel, scope), selection, now)
-		if !active {
-			return CooldownState{}, false
-		}
-		if earliest.Until.IsZero() || cooldown.Until.Before(earliest.Until) {
-			earliest = cooldown
-		}
+	_, ch, earliest, supported, _ := p.accountOptionPickLocked(account, selection, now, true)
+	if !supported || ch != "" {
+		return CooldownState{}, false
 	}
 	return earliest, !earliest.Until.IsZero()
 }
@@ -545,9 +622,9 @@ func (p *AccountPool) buildSupportsModelLocked(account *Account, modelID string,
 	return !buildRequiresSpecialTool(modelID)
 }
 
-// buildExcludedPlaygroundModel 判断 Playground 目录模型是否使用 Build 未接入的专用路由
+// buildExcludedPlaygroundModel 判断 Playground 目录模型是否经 Build 未接入的 Interaction 接口发送或输出转写
 func buildExcludedPlaygroundModel(model Model) bool {
-	return model.Capabilities["interactions_api"] || model.Capabilities["transcription_output"]
+	return interactionRouting(model, GenerationDefaults{}, ChannelPlayground).IsInteraction() || model.Capabilities["transcription_output"]
 }
 
 // buildRequiresSpecialTool 判断 Build 独有模型是否只能配合 Computer Use 等专用工具调用
@@ -685,8 +762,8 @@ func (p *AccountPool) OutputContinuationRounds(modelID string, maxOutputTokens *
 					step = continuationStep
 				}
 				total := max(model.InputTokenLimit, model.OutputTokenLimit)
-				if maxOutputTokens != nil {
-					total = min(*maxOutputTokens, total)
+				if requested := positiveSetting(maxOutputTokens); requested != nil {
+					total = min(*requested, total)
 				}
 				return max(1, int((total+step-1)/step))
 			}
