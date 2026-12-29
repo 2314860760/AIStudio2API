@@ -504,6 +504,8 @@ Camoufox 运行中与服务的 WebDriver BiDi 连接断开时，服务最多等 
 | `CONTINUATION_PROMPT` | 续写提示词 | 内置英文续写句 |
 | `REPLY_TOOL` | 角色扮演场景以内部工具一次交付完整正文 | `false` |
 | `THINKING_GUARD` | 角色扮演场景降低思考被上游截断的概率 | `false` |
+| `THINKING_DEFAULT_LEVEL` | 客户端未指定有效思考参数时的缺省档位，`off` 为不注入 | `medium` |
+| `MODEL_THINKING_LEVELS` | 按模型覆盖缺省档位，逗号分隔的 `模型ID:档位` | 空 |
 | `SILLYTAVERN_API_KEYS` | 上两项与 `USER_MESSAGE_REWRITE` 生效的本地 API key | 空 |
 | `USER_MESSAGE_REWRITE` | 用户消息中的中文改写为繁体或火星文 | `off` |
 | `FIRST_EVENT_HEDGE` | 首字超时备用请求阈值 | `off` |
